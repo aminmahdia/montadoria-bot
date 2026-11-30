@@ -5,6 +5,7 @@ import { registerMandatoryMembership } from "./src/mandatory_membership.js"
 import { registerObserver } from "./src/observer.js"
 import { registerTraining } from "./src/training.js";
 import { registerCombat } from "./src/combat.js";
+import { registerCombatV2 } from "./src/combat_v2.js";
 import { registerCombatWeapons } from "./src/combat_weapons.js";
 import { registerRegistrations } from "./src/registrations.js"
 
@@ -20,6 +21,7 @@ const bot = new Bot(token)
 registerSetNames(bot)
 registerMandatoryMembership(bot)
 registerTraining(bot);
+registerCombatV2(bot);
 registerCombat(bot);
 registerCombatWeapons(bot);
 registerCommands(bot)
