@@ -227,6 +227,20 @@ function applyAttack(id, attackerId, targetId, attackText, defenseText=null) {
   .run(result.damage,id,String(targetId));
  if(result.damage>0) db.prepare("UPDATE combat_battle_players_v2 SET active=0 WHERE battle_id=? AND user_id=? AND hp<=0")
   .run(id,String(targetId));
+
+ const persistPlayer = userId => {
+  const current=player(id,userId);
+  if(!current)return;
+  db.prepare(`
+   INSERT INTO montadoria_character_stats(telegram_id,hp,energy,updated_at)
+   VALUES(?,?,?,?)
+   ON CONFLICT(telegram_id) DO UPDATE SET
+    hp=excluded.hp,energy=excluded.energy,updated_at=excluded.updated_at
+  `).run(String(userId),Number(current.hp),Number(current.energy),now());
+ };
+ persistPlayer(attackerId);
+ persistPlayer(targetId);
+
  return {damage:result.damage,text:result.text,attacker:String(attackerId),target:String(targetId)};
 }
 function panelText(id) {
@@ -258,6 +272,72 @@ async function panel(api,id) {
  const sent=await api.sendMessage(b.chat_id,text,{reply_markup:keyboard});
  db.prepare("UPDATE combat_battles_v2 SET panel_message_id=? WHERE id=?").run(sent.message_id,id);
 }
+export function applyCombatItemEffect(id,userId,chatId,effectType,amount) {
+ const uid=String(userId);
+ const row=db.prepare(`
+  SELECT b.id,b.chat_id,b.phase,b.turn_owner_id,b.deadline_at,
+         p.hp,p.energy,p.active
+  FROM combat_battles_v2 b
+  JOIN combat_battle_players_v2 p ON p.battle_id=b.id
+  WHERE b.status='active' AND p.user_id=?
+  ORDER BY b.id LIMIT 1
+ `).get(uid);
+
+ if(!row)return {outside:true};
+ if(Number(row.id)!==Number(id)||String(row.chat_id)!==String(chatId))
+  return {error:"other_chat"};
+ if(Number(row.active)!==1||Number(row.hp)<=0)
+  return {error:"dead"};
+ if(row.phase!=="attack"||String(row.turn_owner_id)!==uid)
+  return {error:"turn",owner:row.turn_owner_id};
+ if(Number(row.deadline_at)<=now())
+  return {error:"timeout"};
+
+ const value=Number(amount);
+ let hp=Number(row.hp);
+ let energy=Number(row.energy);
+
+ if(effectType==="heal_hp"){
+  hp=Math.min(100,hp+value);
+  if(hp===Number(row.hp))return {error:"full_hp"};
+ }else if(effectType==="restore_energy"){
+  energy=Math.min(100,energy+value);
+  if(energy===Number(row.energy))return {error:"full_energy"};
+ }else{
+  return {error:"unsupported"};
+ }
+
+ db.prepare(`
+  UPDATE combat_battle_players_v2 SET hp=?,energy=?
+  WHERE battle_id=? AND user_id=?
+ `).run(hp,energy,id,uid);
+
+ db.prepare(`
+  INSERT INTO montadoria_character_stats(telegram_id,hp,energy,updated_at)
+  VALUES(?,?,?,?)
+  ON CONFLICT(telegram_id) DO UPDATE SET
+   hp=excluded.hp,energy=excluded.energy,updated_at=excluded.updated_at
+ `).run(uid,hp,energy,now());
+
+ const next=nextLiving(id,uid);
+ db.prepare(`
+  UPDATE combat_battles_v2
+  SET phase='attack',turn_owner_id=?,deadline_at=?,
+      defense_deadline_at=NULL,attack_text=NULL,
+      timeout_stage=0,turn_no=turn_no+1,last_notice=?
+  WHERE id=? AND status='active'
+ `).run(
+  next?.user_id||uid,
+  now()+TURN_SECONDS,
+  `${name(uid)} از آیتم استفاده کرد؛ نوبت به ${name(next?.user_id||uid)} رسید.`,
+  id
+ );
+
+ return {battleId:Number(id),hp,energy,effectType};
+}
+export async function refreshCombatPanel(api,id) {
+ await panel(api,id);
+}
 function notice(id,text) { db.prepare("UPDATE combat_battles_v2 SET last_notice=? WHERE id=?").run(String(text).slice(-1200),id); }
 function startBattle(id,chat) {
  return db.transaction(()=>{
@@ -268,6 +348,26 @@ function startBattle(id,chat) {
   const loadouts=rows.map(p=>({p,w:weapon(p.user_id)}));
   if(loadouts.some(x=>!x.w))return {error:"weapon"};
   if(b.mode==="team"&&new Set(rows.map(p=>p.team)).size<2)return {error:"teams"};
+
+  const initialVitals=rows.map(p=>{
+   db.prepare("INSERT OR IGNORE INTO montadoria_character_stats(telegram_id) VALUES(?)")
+    .run(String(p.user_id));
+   return {
+    userId:String(p.user_id),
+    stats:db.prepare("SELECT hp,energy FROM montadoria_character_stats WHERE telegram_id=?")
+     .get(String(p.user_id))
+   };
+  });
+  if(initialVitals.some(x=>!x.stats||Number(x.stats.hp)<=0))
+   return {error:"dead"};
+
+  const loadVitals=db.prepare(`
+   UPDATE combat_battle_players_v2 SET hp=?,energy=?
+   WHERE battle_id=? AND user_id=?
+  `);
+  for(const x of initialVitals)
+   loadVitals.run(Number(x.stats.hp),Number(x.stats.energy),id,x.userId);
+
   const saveWeapon=db.prepare(`UPDATE combat_battle_players_v2
    SET weapon_instance_id=?,weapon_name=?,weapon_kind=?,weapon_damage=?,weapon_speed=?,weapon_reach=?
    WHERE battle_id=? AND user_id=?`);
@@ -306,6 +406,12 @@ function restTurn(id,uid,chat) {
   db.prepare("UPDATE combat_battle_players_v2 SET energy=MIN(100,energy+20) WHERE battle_id=? AND user_id=?")
    .run(id,uidS);
   const updated=player(id,uidS);
+  db.prepare(`
+   INSERT INTO montadoria_character_stats(telegram_id,hp,energy,updated_at)
+   VALUES(?,?,?,?)
+   ON CONFLICT(telegram_id) DO UPDATE SET
+    hp=excluded.hp,energy=excluded.energy,updated_at=excluded.updated_at
+  `).run(uidS,Number(updated.hp),Number(updated.energy),t);
   const next=nextLiving(id,uidS);
   db.prepare("UPDATE combat_battles_v2 SET turn_owner_id=?,deadline_at=?,timeout_stage=0,turn_no=turn_no+1,last_notice=? WHERE id=?")
    .run(next?.user_id||uidS,t+TURN_SECONDS,`${name(uidS)} استراحت کرد و ۲۰ واحد انرژی بازیابی کرد؛ نوبت به ${name(next?.user_id||uidS)} رسید.`,id);
@@ -475,6 +581,7 @@ export function registerCombatV2(bot) {
   if(r.error==="few")return ctx.reply("برای شروع حداقل دو بازیکن لازم است.");
   if(r.error==="weapon")return ctx.reply("همه شرکت‌کنندگان باید سلاح معتبر تجهیز کرده باشند.");
   if(r.error==="teams")return ctx.reply("برای نبرد تیمی باید هر دو تیم سرخ و آبی عضو داشته باشند.");
+  if(r.error==="dead")return ctx.reply("سلامتی یکی از شرکت‌کنندگان صفر است؛ ابتدا باید با آیتم احیا شود.");
   if(r.error)return ctx.reply("این میدان قابل شروع نیست.");
   await panel(ctx.api,id);
  });
@@ -488,8 +595,13 @@ export function registerCombatV2(bot) {
    return ctx.reply("مهلت دعوت مبارزه تمام شده است.");
   }
   if(busyExcept(uid,id)||!weapon(uid))return ctx.reply("برای پذیرش باید آزاد باشی و سلاح معتبر تجهیز کرده باشی.");
-  db.prepare("INSERT INTO combat_battle_players_v2(battle_id,user_id,team,turn_order) VALUES(?,?,?,1)").run(id,uid,"B");
+  const alreadyJoined=db.prepare(
+   "SELECT 1 FROM combat_battle_players_v2 WHERE battle_id=? AND user_id=?"
+  ).get(id,uid);
+  if(!alreadyJoined)
+   db.prepare("INSERT INTO combat_battle_players_v2(battle_id,user_id,team,turn_order) VALUES(?,?,?,1)").run(id,uid,"B");
   const r=startBattle(id,ctx.chat.id);
+  if(r.error==="dead")return ctx.reply("سلامتی یکی از شرکت‌کنندگان صفر است؛ ابتدا باید احیا شود.");
   if(r.error)return ctx.reply("شروع مبارزه انجام نشد.");
   await panel(ctx.api,id);
  });
@@ -534,6 +646,11 @@ export function registerCombatV2(bot) {
   const id=Number(ctx.match[1]),uid=String(ctx.from.id),b=battle(id,ctx.callbackQuery.message?.chat?.id);
   if(!b||b.status!=="active"||!player(id,uid))return ctx.answerCallbackQuery({text:"میدان معتبر نیست.",show_alert:true});
   db.prepare("UPDATE combat_battle_players_v2 SET hp=0,active=0 WHERE battle_id=? AND user_id=?").run(id,uid);
+  db.prepare(`
+   INSERT INTO montadoria_character_stats(telegram_id,hp,updated_at)
+   VALUES(?,0,?)
+   ON CONFLICT(telegram_id) DO UPDATE SET hp=0,updated_at=excluded.updated_at
+  `).run(uid,now());
   const ended=checkEnd(id);
   notice(id,`${name(uid)} تسلیم شد و از میدان خارج شد. دارایی‌های او قابل تصاحب نیست.`);
   if(ended)await awardWinner(ctx.api,id,ended);else await panel(ctx.api,id);

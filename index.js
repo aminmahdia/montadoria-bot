@@ -7,6 +7,7 @@ import { registerTraining } from "./src/training.js";
 import { registerCombat } from "./src/combat.js";
 import { registerCombatV2 } from "./src/combat_v2.js";
 import { registerCombatWeapons } from "./src/combat_weapons.js";
+import { registerActionEngine } from "./src/action_engine.js";
 import { registerRegistrations } from "./src/registrations.js"
 
 const token = process.env.TELEGRAM_BOT_TOKEN
@@ -25,6 +26,7 @@ registerCombatV2(bot);
 registerCombat(bot);
 registerCombatWeapons(bot);
 registerCommands(bot)
+registerActionEngine(bot)
 registerObserver(bot)
 registerRegistrations(bot)
 

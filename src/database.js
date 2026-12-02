@@ -169,4 +169,18 @@ for (const user of usersWithoutCards) {
 }
 // END MONTADORIA_VIRTUAL_BANK_CARDS_V1
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS montadoria_character_stats (
+    telegram_id TEXT PRIMARY KEY,
+    hp INTEGER NOT NULL DEFAULT 100,
+    max_hp INTEGER NOT NULL DEFAULT 100,
+    energy INTEGER NOT NULL DEFAULT 100,
+    max_energy INTEGER NOT NULL DEFAULT 100,
+    updated_at INTEGER NOT NULL DEFAULT 0
+  );
+
+  INSERT OR IGNORE INTO montadoria_character_stats (telegram_id)
+  SELECT CAST(telegram_id AS TEXT) FROM users;
+`);
+
 export default db
