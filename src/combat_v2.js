@@ -155,11 +155,7 @@ function styleOf(text) {
  if (/سریع|پیاپی|پی‌درپی|چابک/u.test(text)) return "quick";
  return "normal";
 }
-function energyCost(style) { return style==="heavy" ? 35 : style==="quick" ? 22 : 12; }
-function updateEnergy(id, cost) {
- db.prepare("UPDATE combat_battle_players_v2 SET energy=MIN(100,MAX(0,energy-?)+10) WHERE battle_id=? AND user_id=?")
-  .run(cost,id.battle,id.user);
-}
+function energyCost(style) { return style==="heavy" ? 40 : style==="quick" ? 25 : 15; }
 function skill(id, kind) {
  const r=db.prepare(`SELECT COALESCE(SUM(points),0) points FROM training_skills
  WHERE telegram_id=? AND (skill LIKE ? OR skill LIKE ?)`
@@ -175,9 +171,8 @@ function strike(attacker, defender, attackText, defenseText) {
  if (!w) return {damage:0,text:"سلاح ثبت‌شده برای این مبارز در دسترس نیست."};
  const style=styleOf(attackText);
  const cost=energyCost(style);
- const energy=Number(attacker.energy||0);
- const actualStyle=(style==="heavy"&&energy<35)||(style==="quick"&&energy<22)?"normal":style;
- const actualCost=energyCost(actualStyle);
+ const actualStyle=style;
+ const actualCost=cost;
  const trained=skill(attacker.user_id,w.kind);
  const hit=randomInt(1,21)+Number(w.speed)+trained+(actualStyle==="heavy"?7:actualStyle==="quick"?2:0);
  let guard=10+randomInt(1,11);
@@ -187,11 +182,11 @@ function strike(attacker, defender, attackText, defenseText) {
    if(randomInt(1,101)<=35) return {damage:0,text:"جاخالی موفق بود؛ ضربه کاملاً رد شد.",cost:actualCost,defenseCost:10};
   } else guard+=10;
  }
- if (defenseText && hit<=guard) return {damage:0,text:"دفاع موفق بود؛ آسیبی وارد نشد.",cost:actualCost,defenseCost:8};
+ if (defenseText && hit<=guard) return {damage:0,text:"دفاع موفق بود؛ آسیبی وارد نشد.",cost:actualCost,defenseCost:10};
  if (!defenseText && hit<=guard) return {damage:0,text:"ضربه به هدف نرسید.",cost:actualCost,defenseCost:0};
  let damage=Number(w.damage)+randomInt(-3,6)+trained+(actualStyle==="heavy"?6:actualStyle==="quick"?-4:0);
  damage=Math.max(2,Math.min(35,damage));
- return {damage,text:`ضربه وارد شد؛ ${damage} آسیب.`,cost:actualCost,defenseCost:defenseText?8:0};
+ return {damage,text:`ضربه وارد شد؛ ${damage} آسیب.`,cost:actualCost,defenseCost:defenseText?10:0};
 }
 function nextLiving(id, from) {
  const rows=activePlayers(id);
@@ -224,9 +219,9 @@ function applyAttack(id, attackerId, targetId, attackText, defenseText=null) {
  if(!a||!t||!a.active||!t.active||a.hp<=0||t.hp<=0) return {error:"target"};
  const result=strike(a,t,attackText,defenseText);
  const defenseCost=result.defenseCost||0;
- db.prepare(`UPDATE combat_battle_players_v2 SET energy=MIN(100,MAX(0,energy-?)+10) WHERE battle_id=? AND user_id=?`)
-  .run(result.cost||12,id,String(attackerId));
- if(defenseText) db.prepare(`UPDATE combat_battle_players_v2 SET energy=MIN(100,MAX(0,energy-?)+10) WHERE battle_id=? AND user_id=?`)
+ db.prepare(`UPDATE combat_battle_players_v2 SET energy=MIN(100,MAX(0,energy-?)+8) WHERE battle_id=? AND user_id=?`)
+  .run(result.cost||15,id,String(attackerId));
+ if(defenseText) db.prepare(`UPDATE combat_battle_players_v2 SET energy=MIN(100,MAX(0,energy-?)+8) WHERE battle_id=? AND user_id=?`)
   .run(defenseCost,id,String(targetId));
  db.prepare("UPDATE combat_battle_players_v2 SET hp=MAX(0,hp-?) WHERE battle_id=? AND user_id=?")
   .run(result.damage,id,String(targetId));
@@ -297,6 +292,26 @@ function createDuel(chat,a,b) {
   return {id};
  })();
 }
+function restTurn(id,uid,chat) {
+ return db.transaction(()=>{
+  const b=battle(id,chat);
+  if(!b||b.status!=="active")return {error:"invalid"};
+  const uidS=String(uid);
+  const mine=player(id,uidS);
+  if(!mine||!mine.active||mine.hp<=0)return {error:"not_player"};
+  if(b.phase!=="attack")return {error:"phase"};
+  if(String(b.turn_owner_id)!==uidS)return {error:"not_turn",owner:b.turn_owner_id};
+  const t=now();
+  if(Number(b.deadline_at)<=t)return {error:"timeout"};
+  db.prepare("UPDATE combat_battle_players_v2 SET energy=MIN(100,energy+20) WHERE battle_id=? AND user_id=?")
+   .run(id,uidS);
+  const updated=player(id,uidS);
+  const next=nextLiving(id,uidS);
+  db.prepare("UPDATE combat_battles_v2 SET turn_owner_id=?,deadline_at=?,timeout_stage=0,turn_no=turn_no+1,last_notice=? WHERE id=?")
+   .run(next?.user_id||uidS,t+TURN_SECONDS,`${name(uidS)} استراحت کرد و ۲۰ واحد انرژی بازیابی کرد؛ نوبت به ${name(next?.user_id||uidS)} رسید.`,id);
+  return {energy:updated.energy,next:next?.user_id||uidS};
+ })();
+}
 function submit(id,uid,chat,targetId,raw) {
  return db.transaction(()=>{
   const b=battle(id,chat);
@@ -310,6 +325,9 @@ function submit(id,uid,chat,targetId,raw) {
    if(Number(b.deadline_at)<=t)return {error:"timeout"};
    const parsed=parseParts(raw,"attack");
    if(parsed.error)return parsed;
+   const requiredEnergy=energyCost(styleOf(parsed.attack));
+   if(Number(mine.energy||0)<requiredEnergy)
+    return {error:"energy",required:requiredEnergy,available:Number(mine.energy||0)};
    const target=targetId?player(id,String(targetId)):null;
    const enemies=activePlayers(id).filter(p=>p.user_id!==uidS && (b.mode!=="team"||p.team!==mine.team));
    const victim=target || (enemies.length===1?enemies[0]:null);
@@ -340,6 +358,9 @@ function submit(id,uid,chat,targetId,raw) {
    counterTarget=target || (enemies.length===1?enemies[0]:null);
    if(!counterTarget||!enemies.some(p=>p.user_id===counterTarget.user_id))return {error:"target_after_defense"};
   }
+  const requiredEnergy=10+(parsed.combined?energyCost(styleOf(parsed.attack)):0);
+  if(Number(mine.energy||0)<requiredEnergy)
+   return {error:"energy",required:requiredEnergy,available:Number(mine.energy||0)};
   const incoming=applyAttack(id,b.attacker_id,uidS,b.attack_text || "حمله",parsed.defense);
   const ended=checkEnd(id);
   if(ended)return {done:true,ended,incoming};
@@ -472,6 +493,17 @@ export function registerCombatV2(bot) {
   if(r.error)return ctx.reply("شروع مبارزه انجام نشد.");
   await panel(ctx.api,id);
  });
+ bot.hears(/^#استراحت\s+(\d+)$/u,async(ctx,next)=>{
+  const id=Number(ctx.match[1]),uid=String(ctx.from.id);
+  const b=battle(id,ctx.chat.id);
+  if(!b)return next();
+  const r=restTurn(id,uid,ctx.chat.id);
+  if(r.error==="not_turn")return ctx.reply(`هنوز نوبت تو نیست؛ نوبت ${name(r.owner)} است.`);
+  if(r.error==="timeout")return ctx.reply("مهلت نوبت تمام شده است.");
+  if(r.error==="phase")return ctx.reply("در مهلت دفاع نمی‌توانی استراحت کنی.");
+  if(r.error)return ctx.reply("استراحت در وضعیت فعلی ممکن نیست.");
+  await panel(ctx.api,id);
+ });
  bot.hears(/^#حرکت\s+(\d+)\s+([\s\S]{2,250})$/u,async(ctx,next)=>{
   const id=Number(ctx.match[1]),uid=String(ctx.from.id),raw=ctx.match[2];
   const b=battle(id,ctx.chat.id);
@@ -483,6 +515,7 @@ export function registerCombatV2(bot) {
   const targetMatch=raw.match(/^(?:@|هدف\s*)?(\d{5,20})\s+([\s\S]+)$/u);
   if(targetMatch){targetId=targetMatch[1];text=targetMatch[2];}
   const r=submit(id,uid,ctx.chat.id,targetId,text);
+  if(r.error==="energy")return ctx.reply(`انرژی کافی نیست؛ هزینه این حرکت ${r.required} واحد است و انرژی فعلی تو ${r.available} واحد است.`);
   if(r.error==="combo_phase")return ctx.reply("حرکت ترکیبی دفاع و حمله فقط وقتی مجاز است که در حال دفاع از حمله حریف باشی.");
   if(r.error==="short")return ctx.reply("رول باید توضیح معنادار و کافی داشته باشد؛ حرکت مستقل حدود ۳۰ نویسه محتوایی و حرکت ترکیبی برای هر بخش حداقل ۱۵ نویسه لازم دارد.");
   if(r.error==="racial")return ctx.reply("استفاده از قدرت‌های نژادی و فراطبیعی در مبارزه مجاز نیست.");
@@ -552,6 +585,8 @@ export function registerCombatV2(bot) {
 
 حرکت:
 #حرکت شماره متن حرکت
+استراحت و بازیابی ۲۰ انرژی:
+#استراحت شماره
 در میدان چندنفره برای تعیین هدف، شناسه تلگرامی هدف را ابتدای متن بنویس.
 
 برای دفاع و ضدحمله در یک پیام:
