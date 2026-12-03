@@ -233,7 +233,7 @@ export function registerActionEngine(bot) {
   `).run(found.item.item_code,type,value,context,String(ctx.from.id),Math.floor(Date.now()/1000));
 
   return ctx.reply(
-   `اثر کالا ثبت شد.\\nکالا: ${found.item.name}\\nاثر: ${EFFECT_NAMES[type]}\\nمقدار: ${value}\\nمحدوده: ${context}`
+   `اثر کالا ثبت شد.\nکالا: ${found.item.name}\nاثر: ${EFFECT_NAMES[type]}\nمقدار: ${value}\nمحدوده: ${context}`
   );
  });
 
@@ -257,9 +257,9 @@ export function registerActionEngine(bot) {
    WHERE a.active=1 ORDER BY c.name
   `).all();
   if(!rows.length)return ctx.reply("هنوز اثری تعریف نشده است.");
-  return ctx.reply("فهرست اثرهای فعال:\\n\\n"+rows.map(x=>
-   `${x.name} [${x.item_code}]\\n${EFFECT_NAMES[x.effect_type]||x.effect_type}: ${x.effect_value}\\nمحدوده: ${x.context}`
-  ).join("\\n\\n"));
+  return ctx.reply("فهرست اثرهای فعال:\n\n"+rows.map(x=>
+   `${x.name} [${x.item_code}]\n${EFFECT_NAMES[x.effect_type]||x.effect_type}: ${x.effect_value}\nمحدوده: ${x.context}`
+  ).join("\n\n"));
  });
 
  // مصرف یک واحد از کالا
@@ -355,7 +355,7 @@ export function registerActionEngine(bot) {
    result.message,
    result.hp!==undefined?`سلامتی: ${result.hp}/100`:null,
    result.energy!==undefined?`انرژی: ${result.energy}/100`:null
-  ].filter(Boolean).join("\\n");
+  ].filter(Boolean).join("\n");
 
   return ctx.reply(details);
  });
@@ -369,25 +369,25 @@ export function registerActionEngine(bot) {
   const battle=activeBattle(uid);
   if(battle){
    return ctx.reply(
-    `وضعیت شخصیت در مبارزه شماره ${battle.id}\\n`+
-    `سلامتی: ${battle.hp}/100\\nانرژی: ${battle.energy}/100`
+    `وضعیت شخصیت در مبارزه شماره ${battle.id}\n`+
+    `سلامتی: ${battle.hp}/100\nانرژی: ${battle.energy}/100`
    );
   }
 
   const stats=ensureStats(uid);
   return ctx.reply(
-   `وضعیت شخصیت\\n\\n❤️ سلامتی: ${stats.hp}/${stats.max_hp}\\n⚡ انرژی: ${stats.energy}/${stats.max_energy}`
+   `وضعیت شخصیت\n\n❤️ سلامتی: ${stats.hp}/${stats.max_hp}\n⚡ انرژی: ${stats.energy}/${stats.max_energy}`
   );
  });
 
  bot.hears(/^#راهنمای_آیتم$/u,async ctx=>{
   return ctx.reply(
-   "استفاده از کالا:\\n#استفاده نام کالا\\n\\n"+
-   "مشاهده وضعیت:\\n#وضعیت_شخصیت\\n\\n"+
-   "تعریف اثر توسط مدیر:\\n#تعریف_اثر نام کالا نوع اثر مقدار محدوده\\n\\n"+
-   "نوع اثرها:\\nسلامتی، انرژی، احیا، تجربه، پول\\n"+
-   "محدوده:\\nهرجا، جهانی، مبارزه\\n\\n"+
-   "نمونه:\\n#تعریف_اثر معجون سلامتی سلامتی ۴۰ هرجا\\n"+
+   "استفاده از کالا:\n#استفاده نام کالا\n\n"+
+   "مشاهده وضعیت:\n#وضعیت_شخصیت\n\n"+
+   "تعریف اثر توسط مدیر:\n#تعریف_اثر نام کالا نوع اثر مقدار محدوده\n\n"+
+   "نوع اثرها:\nسلامتی، انرژی، احیا، تجربه، پول\n"+
+   "محدوده:\nهرجا، جهانی، مبارزه\n\n"+
+   "نمونه:\n#تعریف_اثر معجون سلامتی سلامتی ۴۰ هرجا\n"+
    "#تعریف_اثر معجون انرژی انرژی ۴۰ هرجا"
   );
  });
