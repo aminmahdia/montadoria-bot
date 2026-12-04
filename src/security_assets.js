@@ -25,7 +25,10 @@ CREATE TABLE IF NOT EXISTS montadoria_security_asset_wipes (
 `);
 
 const REQUIRED = {
-  users: ["telegram_id","money","bank","xp","level","role","job","updated_at"],
+  users: ["telegram_id","money","infinite_money","bank","xp","level","role","job","updated_at"],
+  montadoria_registry_agents: ["telegram_id"],
+  montadoria_registry_trade_requests: ["requester_id","target_id","status","reviewed_by","reviewed_at"],
+  user_salary_claims: ["telegram_id","last_claim_at"],
   player_inventory: ["telegram_id","item_code","quantity"],
   player_businesses: ["business_id","owner_id","last_income_at","purchased_at"],
   player_cars: ["car_id","owner_id","purchased_at"],
@@ -163,11 +166,16 @@ function validateTarget(id) {
   if (!user) return "کاربر در پایگاه داده پیدا نشد.";
 
   const scan = db.prepare(`
-    SELECT status FROM montadoria_security_scan_results
+    SELECT status, checked_at FROM montadoria_security_scan_results
     WHERE telegram_id=?
   `).get(String(id));
-  if (!scan || scan.status !== "violation") {
-    return "تخلف تأییدشده‌ای برای این کاربر ثبت نشده است.";
+  if (
+    !scan ||
+    scan.status !== "violation" ||
+    !scan.checked_at ||
+    now() - Number(scan.checked_at) > 600
+  ) {
+    return "گزارش تخلف معتبر و تازه وجود ندارد؛ ابتدا #بررسی_امنیتی را اجرا کن.";
   }
   if (!getBan(id)) return "ابتدا باید محرومیت امنیتی این کاربر فعال شود.";
   return null;
@@ -175,7 +183,18 @@ function validateTarget(id) {
 
 function getCounts(id) {
   const q = (sql, ...args) => Number(db.prepare(sql).get(...args)?.n || 0);
+  const user = db.prepare(
+    "SELECT money,bank,xp,infinite_money FROM users WHERE telegram_id=?"
+  ).get(Number(id)) || {};
+
   return {
+    money: Number(user.money || 0),
+    bank_balance: Number(user.bank || 0),
+    xp: Number(user.xp || 0),
+    infinite_money: Number(user.infinite_money || 0),
+    registry_agent: q("SELECT COUNT(*) n FROM montadoria_registry_agents WHERE telegram_id=?", id),
+    pending_trades: q("SELECT COUNT(*) n FROM montadoria_registry_trade_requests WHERE status='pending' AND (requester_id=? OR target_id=?)", id, id),
+    salary_claim: q("SELECT COUNT(*) n FROM user_salary_claims WHERE telegram_id=?", id),
     inventory: q("SELECT COUNT(*) n FROM player_inventory WHERE telegram_id=?", id),
     businesses: q("SELECT COUNT(*) n FROM player_businesses WHERE owner_id=?", id),
     cars: q("SELECT COUNT(*) n FROM player_cars WHERE owner_id=?", id),
@@ -239,6 +258,26 @@ function wipeUser(id, ownerId) {
       "DELETE FROM training_reject_wait WHERE manager_id=?"
     ).run(id);
 
+    // لغو درخواست‌های مالی معلق و حفظ سابقه آن‌ها
+    db.prepare(`
+      UPDATE montadoria_registry_trade_requests
+      SET status='security_cancelled',
+          rejection_reason='لغو به‌دلیل پاک‌سازی امنیتی',
+          reviewed_by=?,
+          reviewed_at=?
+      WHERE status='pending'
+        AND (requester_id=? OR target_id=?)
+    `).run(String(ownerId), now(), id, id);
+
+    // حذف مجوز مأمور ثبت و سابقه دریافت حقوق روزانه
+    db.prepare(
+      "DELETE FROM montadoria_registry_agents WHERE telegram_id=?"
+    ).run(id);
+
+    db.prepare(
+      "DELETE FROM user_salary_claims WHERE telegram_id=?"
+    ).run(id);
+
     db.prepare(`
       UPDATE combat_duels
       SET status='cancelled'
@@ -254,7 +293,7 @@ function wipeUser(id, ownerId) {
 
     db.prepare(`
       UPDATE users
-      SET money=0, bank=0, xp=0, level=1, job=NULL,
+      SET money=0, infinite_money=0, bank=0, xp=0, level=1, job=NULL,
           role='user', updated_at=?
       WHERE telegram_id=?
     `).run(new Date().toISOString(), Number(id));
@@ -302,6 +341,13 @@ export function registerSecurityAssets(bot) {
 
     return ctx.reply(
       `پیش‌نمایش پاک‌سازی شناسه ${id}\n` +
+      `پول: ${counts.money}\n` +
+      `بانک: ${counts.bank_balance}\n` +
+      `تجربه: ${counts.xp}\n` +
+      `پول بی‌نهایت: ${counts.infinite_money ? "فعال" : "غیرفعال"}\n` +
+      `مأمور ثبت: ${counts.registry_agent}\n` +
+      `درخواست مالی معلق: ${counts.pending_trades}\n` +
+      `سابقه دریافت حقوق: ${counts.salary_claim}\n` +
       `موجودی کالا: ${counts.inventory}\n` +
       `کسب‌وکار: ${counts.businesses}\n` +
       `خودرو: ${counts.cars}\n` +
@@ -329,6 +375,17 @@ export function registerSecurityAssets(bot) {
 
     if (!pending) {
       return ctx.reply("پیش‌نمایش معتبر پیدا نشد؛ دوباره پیش‌نمایش بگیر.");
+    }
+
+    const currentCounts = getCounts(id);
+    if (JSON.stringify(currentCounts) !== pending.counts_json) {
+      db.prepare(
+        "DELETE FROM montadoria_security_asset_pending WHERE telegram_id=?"
+      ).run(id);
+      return ctx.reply(
+        "اطلاعات دارایی یا موجودی کاربر از زمان پیش‌نمایش تغییر کرده است.\n" +
+        "برای جلوگیری از پاک‌سازی اشتباه، پیش‌نمایش قبلی باطل شد؛ دوباره پیش‌نمایش بگیر."
+      );
     }
 
     try {

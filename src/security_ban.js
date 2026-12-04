@@ -30,6 +30,16 @@ CREATE TABLE IF NOT EXISTS montadoria_security_ban_groups (
 );
 `);
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS montadoria_security_ban_pending (
+  telegram_id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+`);
+
 function isExempt(id) {
   try {
     return Boolean(db.prepare(
@@ -105,7 +115,7 @@ async function applyAllGroupBans(api, id, untilAt) {
 async function releaseGroupBans(api, id) {
   const rows = db.prepare(`
     SELECT chat_id FROM montadoria_security_ban_groups
-    WHERE telegram_id=?
+    WHERE telegram_id=? AND applied=1
   `).all(String(id));
 
   let success = 0;
@@ -160,13 +170,13 @@ async function processExpired(api) {
   }
 }
 
-async function createBan(ctx, id, reason) {
-  const securityControl = db.prepare(`
+async function requestBan(ctx, id, reason) {
+  const control = db.prepare(`
     SELECT enabled FROM montadoria_security_control WHERE id=1
   `).get();
 
-  if (!securityControl || Number(securityControl.enabled) !== 1) {
-    await ctx.reply("سامانه امنیتی هنوز فعال نشده است. ابتدا آزمون مرحله پنجم را اجرا کن.");
+  if (!control || Number(control.enabled) !== 1) {
+    await ctx.reply("سامانه امنیتی غیرفعال است؛ محرومیت جدید ثبت نمی‌شود.");
     return;
   }
 
@@ -187,52 +197,153 @@ async function createBan(ctx, id, reason) {
     return;
   }
 
+  if (getBan(id)) {
+    await ctx.reply("این کاربر از قبل محرومیت فعال دارد.");
+    return;
+  }
+
   const scan = db.prepare(`
-    SELECT status, username
+    SELECT status, username, checked_at
     FROM montadoria_security_scan_results
     WHERE telegram_id=?
   `).get(id);
 
-  if (!scan || scan.status !== "violation") {
+  if (
+    !scan ||
+    scan.status !== "violation" ||
+    !scan.checked_at ||
+    now() - Number(scan.checked_at) > 600
+  ) {
     await ctx.reply(
-      "برای این کاربر تخلف قابل اعمال ثبت نشده است.\n" +
-      "ابتدا گزارش امنیتی را بررسی کن."
+      "گزارش تخلف معتبر و تازه وجود ندارد.\n" +
+      "ابتدا #بررسی_امنیتی را اجرا کن؛ گزارش باید حداکثر ۱۰ دقیقه از عمرش گذشته باشد."
     );
     return;
   }
 
-  const untilAt = now() + DURATION;
+  const created = now();
 
   db.prepare(`
-    INSERT INTO montadoria_security_bans
-      (telegram_id, username, reason, created_by, created_at, until_at, active, lifted_at)
-    VALUES (?, ?, ?, ?, ?, ?, 1, NULL)
+    INSERT INTO montadoria_security_ban_pending
+      (telegram_id, reason, requested_by, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(telegram_id) DO UPDATE SET
-      username=excluded.username,
       reason=excluded.reason,
-      created_by=excluded.created_by,
+      requested_by=excluded.requested_by,
       created_at=excluded.created_at,
-      until_at=excluded.until_at,
-      active=1,
-      lifted_at=NULL
+      expires_at=excluded.expires_at
   `).run(
     id,
-    scan.username || null,
-    reason || "تخلف امنیتی",
+    String(reason || "تخلف امنیتی").slice(0, 200),
     String(ctx.from.id),
-    now(),
-    untilAt
+    created,
+    created + 600
   );
+
+  await ctx.reply(
+    "درخواست محرومیت آماده تأیید است؛ هنوز هیچ محرومیتی اعمال نشده.\n\n" +
+    `شناسه: ${id}\n` +
+    `نام کاربری ثبت‌شده: ${scan.username ? "@" + scan.username : "ندارد"}\n` +
+    `دلیل: ${reason || "تخلف امنیتی"}\n` +
+    "اعتبار درخواست: ۱۰ دقیقه\n\n" +
+    "برای اجرای نهایی دستور زیر را بفرست:\n" +
+    `#تأیید_محرومیت_امنیتی ${id}`
+  );
+}
+
+async function confirmBan(ctx, id) {
+  id = String(id);
+
+  const control = db.prepare(`
+    SELECT enabled FROM montadoria_security_control WHERE id=1
+  `).get();
+
+  if (!control || Number(control.enabled) !== 1) {
+    await ctx.reply("سامانه امنیتی غیرفعال است؛ محرومیت اعمال نشد.");
+    return;
+  }
+
+  if (!/^\d{5,20}$/.test(id) || Number(id) === OWNER_ID) {
+    await ctx.reply("شناسه معتبر نیست یا متعلق به مالک اصلی است.");
+    return;
+  }
+
+  if (isExempt(id)) {
+    await ctx.reply("این کاربر معاف است؛ محرومیت اعمال نشد.");
+    return;
+  }
+
+  if (getBan(id)) {
+    await ctx.reply("این کاربر از قبل محرومیت فعال دارد.");
+    return;
+  }
+
+  const pending = db.prepare(`
+    SELECT * FROM montadoria_security_ban_pending
+    WHERE telegram_id=? AND requested_by=? AND expires_at>?
+  `).get(id, String(ctx.from.id), now());
+
+  if (!pending) {
+    await ctx.reply("درخواست تأیید معتبر پیدا نشد؛ ابتدا درخواست محرومیت را دوباره ثبت کن.");
+    return;
+  }
+
+  const scan = db.prepare(`
+    SELECT status, username, checked_at
+    FROM montadoria_security_scan_results
+    WHERE telegram_id=?
+  `).get(id);
+
+  if (
+    !scan ||
+    scan.status !== "violation" ||
+    !scan.checked_at ||
+    now() - Number(scan.checked_at) > 600
+  ) {
+    await ctx.reply("گزارش تخلف دیگر معتبر یا تازه نیست؛ محرومیت اعمال نشد.");
+    return;
+  }
+
+  const createdAt = now();
+  const untilAt = createdAt + DURATION;
+
+  db.transaction(() => {
+    db.prepare(`
+      INSERT INTO montadoria_security_bans
+        (telegram_id, username, reason, created_by, created_at, until_at, active, lifted_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, NULL)
+      ON CONFLICT(telegram_id) DO UPDATE SET
+        username=excluded.username,
+        reason=excluded.reason,
+        created_by=excluded.created_by,
+        created_at=excluded.created_at,
+        until_at=excluded.until_at,
+        active=1,
+        lifted_at=NULL
+    `).run(
+      id,
+      scan.username || null,
+      pending.reason,
+      String(ctx.from.id),
+      createdAt,
+      untilAt
+    );
+
+    db.prepare(`
+      DELETE FROM montadoria_security_ban_pending
+      WHERE telegram_id=?
+    `).run(id);
+  })();
 
   const result = await applyAllGroupBans(ctx.api, id, untilAt);
 
   await ctx.reply(
     "محرومیت امنیتی ثبت شد.\n\n" +
     `شناسه: ${id}\n` +
-    `مدت: ۳۰ روز\n` +
+    "مدت: ۳۰ روز\n" +
     `پایان: ${new Date(untilAt * 1000).toLocaleString("fa-IR")}\n` +
     `گروه‌های مسدودشده: ${result.success} از ${result.total}\n\n` +
-    "محرومیت مرکزی در دیتابیس ثبت شده و حتی در صورت شکست مسدودسازی گروهی، دسترسی کاربر به ربات مسدود می‌ماند."
+    "محرومیت مرکزی در پایگاه داده فعال است؛ حتی اگر مسدودسازی یک گروه خطا داده باشد."
   );
 }
 
@@ -338,11 +449,20 @@ export function registerSecurityBan(bot) {
 
   bot.hears(/^#محرومیت_امنیتی\s+(\d{5,20})(?:\s+([\s\S]{1,200}))?$/u, async ctx => {
     if (!owner(ctx)) {
-      await ctx.reply("فقط مالک اصلی اجازه اعمال محرومیت امنیتی را دارد.");
+      await ctx.reply("فقط مالک اصلی اجازه ثبت درخواست محرومیت را دارد.");
       return;
     }
 
-    await createBan(ctx, ctx.match[1], ctx.match[2] || "");
+    await requestBan(ctx, ctx.match[1], ctx.match[2] || "");
+  });
+
+  bot.hears(/^#تأیید_محرومیت_امنیتی\s+(\d{5,20})$/u, async ctx => {
+    if (!owner(ctx)) {
+      await ctx.reply("فقط مالک اصلی اجازه تأیید محرومیت را دارد.");
+      return;
+    }
+
+    await confirmBan(ctx, ctx.match[1]);
   });
 
   bot.hears(/^#رفع_محرومیت_امنیتی\s+(\d{5,20})$/u, async ctx => {

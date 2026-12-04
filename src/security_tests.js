@@ -138,6 +138,7 @@ function requiredSecurityTables() {
     "montadoria_security_scan_results",
     "montadoria_security_bans",
     "montadoria_security_ban_groups",
+    "montadoria_security_ban_pending",
     "montadoria_security_asset_pending",
     "montadoria_security_asset_wipes"
   ];
