@@ -9,6 +9,10 @@ import { registerCombatV2 } from "./src/combat_v2.js";
 import { registerCombatWeapons } from "./src/combat_weapons.js";
 import { registerActionEngine } from "./src/action_engine.js";
 import { registerRegistrations } from "./src/registrations.js"
+import { registerSecuritySweep } from "./src/security_sweep.js";
+import { registerSecurityBan } from "./src/security_ban.js";
+import { registerSecurityAssets } from "./src/security_assets.js";
+import { registerSecurityTests } from "./src/security_tests.js";
 
 const token = process.env.TELEGRAM_BOT_TOKEN
 
@@ -18,6 +22,12 @@ if (!token) {
 }
 
 const bot = new Bot(token)
+
+registerSecurityBan(bot);
+registerSecurityAssets(bot);
+registerSecurityTests(bot);
+
+registerSecuritySweep(bot);
 
 registerSetNames(bot)
 registerMandatoryMembership(bot)
