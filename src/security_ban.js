@@ -72,13 +72,13 @@ function isCurrentlyBanned(id) {
   return Boolean(getBan(id));
 }
 
-async function applyGroupBan(api, id, chatId, untilAt) {
+export async function applyGroupBan(api, id, chatId, untilAt, database = db) {
   try {
     await api.banChatMember(chatId, Number(id), {
       until_date: untilAt
     });
 
-    db.prepare(`
+    database.prepare(`
       INSERT INTO montadoria_security_ban_groups
         (telegram_id, chat_id, applied, last_error, updated_at)
       VALUES (?, ?, 1, NULL, ?)
@@ -88,12 +88,12 @@ async function applyGroupBan(api, id, chatId, untilAt) {
 
     return true;
   } catch (error) {
-    db.prepare(`
+    database.prepare(`
       INSERT INTO montadoria_security_ban_groups
         (telegram_id, chat_id, applied, last_error, updated_at)
       VALUES (?, ?, 0, ?, ?)
       ON CONFLICT(telegram_id, chat_id) DO UPDATE SET
-        applied=0, last_error=excluded.last_error,
+        last_error=excluded.last_error,
         updated_at=excluded.updated_at
     `).run(String(id), chatId, String(error.message || error), now());
 
@@ -112,8 +112,8 @@ async function applyAllGroupBans(api, id, untilAt) {
   return { total: groups.length, success };
 }
 
-async function releaseGroupBans(api, id) {
-  const rows = db.prepare(`
+export async function releaseGroupBans(api, id, database = db) {
+  const rows = database.prepare(`
     SELECT chat_id FROM montadoria_security_ban_groups
     WHERE telegram_id=? AND applied=1
   `).all(String(id));
@@ -126,7 +126,7 @@ async function releaseGroupBans(api, id) {
         only_if_banned: true
       });
 
-      db.prepare(`
+      database.prepare(`
         UPDATE montadoria_security_ban_groups
         SET applied=0, last_error=NULL, updated_at=?
         WHERE telegram_id=? AND chat_id=?
@@ -134,7 +134,7 @@ async function releaseGroupBans(api, id) {
 
       success++;
     } catch (error) {
-      db.prepare(`
+      database.prepare(`
         UPDATE montadoria_security_ban_groups
         SET last_error=?, updated_at=?
         WHERE telegram_id=? AND chat_id=?

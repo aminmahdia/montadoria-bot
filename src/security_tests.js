@@ -7,6 +7,10 @@ import {
   applyRegistryAndTaxWipe,
   wipeUser
 } from "./security_assets.js";
+import {
+  applyGroupBan,
+  releaseGroupBans
+} from "./security_ban.js";
 
 const OWNER_ID = Number(process.env.OWNER_ID);
 const TEST_WINDOW = 15 * 60;
@@ -384,6 +388,67 @@ function fullWipeTests() {
   }
 }
 
+
+async function groupBanPersistenceTests() {
+  const test = new Database(":memory:");
+  try {
+    test.exec(`
+      CREATE TABLE montadoria_security_ban_groups (
+        telegram_id TEXT NOT NULL,
+        chat_id INTEGER NOT NULL,
+        applied INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (telegram_id, chat_id)
+      );
+    `);
+
+    let banCalls = 0;
+    let unbanCalls = 0;
+
+    const api = {
+      async banChatMember() {
+        banCalls++;
+        if (banCalls === 2) throw new Error("simulated_retry_failure");
+        return true;
+      },
+      async unbanChatMember() {
+        unbanCalls++;
+        return true;
+      }
+    };
+
+    const first = await applyGroupBan(api, "100", -100123, now() + 3600, test);
+    const second = await applyGroupBan(api, "100", -100123, now() + 3600, test);
+
+    const afterRetry = test.prepare(`
+      SELECT applied, last_error
+      FROM montadoria_security_ban_groups
+      WHERE telegram_id='100' AND chat_id=-100123
+    `).get();
+
+    if (!first || second || afterRetry.applied !== 1 || !afterRetry.last_error) {
+      throw new Error("ثبت موفقیت قبلی پس از خطای تلاش مجدد حفظ نشد.");
+    }
+
+    const released = await releaseGroupBans(api, "100", test);
+    const afterRelease = test.prepare(`
+      SELECT applied, last_error
+      FROM montadoria_security_ban_groups
+      WHERE telegram_id='100' AND chat_id=-100123
+    `).get();
+
+    if (!released || unbanCalls !== 1 || afterRelease.applied !== 0 ||
+        afterRelease.last_error !== null) {
+      throw new Error("رفع مسدودی گروه ثبت‌شده ناموفق بود.");
+    }
+
+    return true;
+  } finally {
+    test.close();
+  }
+}
+
 function requiredSecurityTables() {
   const names = [
     "montadoria_security_exemptions",
@@ -404,12 +469,18 @@ function requiredSecurityTables() {
   return missing;
 }
 
-function runTests() {
+async function runTests() {
   const errors = inspectSecurityAssetSchema();
   const missing = requiredSecurityTables();
   const weapon = weaponTests();
   const rollback = rollbackTest();
   const registryTax = registryTaxTests();
+  let groupBanPersistence = false;
+  try {
+    groupBanPersistence = await groupBanPersistenceTests();
+  } catch (error) {
+    errors.push("آزمون ثبت و رفع محرومیت گروهی: " + error.message);
+  }
   let fullWipe = false;
   try {
     fullWipe = fullWipeTests();
@@ -423,6 +494,7 @@ function runTests() {
   if (!weapon) errors.push("آزمون منطق سلاح امانتی ناموفق بود.");
   if (!rollback) errors.push("آزمون بازگشت تراکنش ناموفق بود.");
   if (!registryTax) errors.push("آزمون دفتر ثبت و بدهی مالیاتی ناموفق بود.");
+  if (!groupBanPersistence) errors.push("آزمون ثبت و رفع محرومیت گروهی ناموفق بود.");
   if (!fullWipe) errors.push("آزمون کامل پاک‌سازی دارایی‌ها ناموفق بود.");
 
   const report = {
@@ -432,6 +504,7 @@ function runTests() {
     weapon_loan_test: weapon,
     transaction_rollback_test: rollback,
     registry_tax_wipe_test: registryTax,
+    group_ban_persistence_test: groupBanPersistence,
     full_asset_wipe_test: fullWipe
   };
 
@@ -457,7 +530,7 @@ function digits(value) {
 export function registerSecurityTests(bot) {
   bot.hears(/^#آزمون_امنیتی$/u, async ctx => {
     if (!isOwner(ctx)) return;
-    const report = runTests();
+    const report = await runTests();
 
     if (report.passed) {
       return ctx.reply(
@@ -467,7 +540,9 @@ export function registerSecurityTests(bot) {
         "حفظ سلاح دارنده: تأیید\n" +
         "بازگشت تراکنش در خطا: تأیید\n" +
         "آزادسازی دفتر ثبت مرکزی: تأیید\n" +
-        "صفرشدن بدهی و حفظ سوابق مالیاتی: تأیید\n\n" +
+        "صفرشدن بدهی و حفظ سوابق مالیاتی: تأیید\n" +
+        "ثبت و رفع محرومیت گروهی: تأیید\n" +
+        "پاک‌سازی کامل دارایی‌ها: تأیید\n\n" +
         "سامانه هنوز فعال نشده است. برای فعال‌سازی دستور جداگانه لازم است."
       );
     }
