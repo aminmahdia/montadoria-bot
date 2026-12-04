@@ -27,8 +27,10 @@ CREATE TABLE IF NOT EXISTS montadoria_security_asset_wipes (
 const REQUIRED = {
   users: ["telegram_id","money","infinite_money","bank","xp","level","role","job","updated_at"],
   montadoria_registry_agents: ["telegram_id"],
+  montadoria_registry_office: ["slot","owner_id","updated_at"],
   montadoria_registry_trade_requests: ["requester_id","target_id","status","reviewed_by","reviewed_at"],
   user_salary_claims: ["telegram_id","last_claim_at"],
+  montadoria_tax_cycles: ["user_id","last_at","debt"],
   player_inventory: ["telegram_id","item_code","quantity"],
   player_businesses: ["business_id","owner_id","last_income_at","purchased_at"],
   player_cars: ["car_id","owner_id","purchased_at"],
@@ -64,6 +66,27 @@ export function inspectSecurityAssetSchema(database = db) {
     }
   }
   return errors;
+}
+
+// آزادسازی دفتر ثبت و صفرکردن بدهی مالیاتی؛ سوابق مالی حفظ می‌شوند.
+export function applyRegistryAndTaxWipe(database, userId, timestampMs = Date.now()) {
+  const id = String(userId);
+
+  const office = database.prepare(`
+    DELETE FROM montadoria_registry_office
+    WHERE slot=1 AND owner_id=?
+  `).run(id);
+
+  const tax = database.prepare(`
+    UPDATE montadoria_tax_cycles
+    SET debt=0, last_at=?
+    WHERE user_id=?
+  `).run(timestampMs, Number(id));
+
+  return {
+    officeReleased: office.changes,
+    taxCyclesReset: tax.changes
+  };
 }
 
 // منطق مشترک پاک‌سازی سلاح؛ در آزمون مرحله پنج نیز همین تابع اجرا می‌شود.
@@ -193,6 +216,10 @@ function getCounts(id) {
     xp: Number(user.xp || 0),
     infinite_money: Number(user.infinite_money || 0),
     registry_agent: q("SELECT COUNT(*) n FROM montadoria_registry_agents WHERE telegram_id=?", id),
+    registry_office: q("SELECT COUNT(*) n FROM montadoria_registry_office WHERE slot=1 AND owner_id=?", id),
+    tax_debt: Number(db.prepare(
+      "SELECT debt FROM montadoria_tax_cycles WHERE user_id=?"
+    ).get(Number(id))?.debt || 0),
     pending_trades: q("SELECT COUNT(*) n FROM montadoria_registry_trade_requests WHERE status='pending' AND (requester_id=? OR target_id=?)", id, id),
     salary_claim: q("SELECT COUNT(*) n FROM user_salary_claims WHERE telegram_id=?", id),
     inventory: q("SELECT COUNT(*) n FROM player_inventory WHERE telegram_id=?", id),
@@ -216,6 +243,7 @@ function wipeUser(id, ownerId) {
   const details = db.transaction(() => {
     const before = getCounts(id);
     const weapons = applyWeaponWipe(db, id);
+    const registryTax = applyRegistryAndTaxWipe(db, id, Date.now());
 
     db.prepare("DELETE FROM player_inventory WHERE telegram_id=?").run(id);
 
@@ -298,7 +326,7 @@ function wipeUser(id, ownerId) {
       WHERE telegram_id=?
     `).run(new Date().toISOString(), Number(id));
 
-    const record = { before, weapons };
+    const record = { before, weapons, registryTax };
     db.prepare(`
       INSERT INTO montadoria_security_asset_wipes
         (telegram_id,wiped_by,wiped_at,details_json)
@@ -346,6 +374,8 @@ export function registerSecurityAssets(bot) {
       `تجربه: ${counts.xp}\n` +
       `پول بی‌نهایت: ${counts.infinite_money ? "فعال" : "غیرفعال"}\n` +
       `مأمور ثبت: ${counts.registry_agent}\n` +
+      `مالکیت دفتر ثبت مرکزی: ${counts.registry_office}\n` +
+      `بدهی مالیاتی: ${counts.tax_debt}\n` +
       `درخواست مالی معلق: ${counts.pending_trades}\n` +
       `سابقه دریافت حقوق: ${counts.salary_claim}\n` +
       `موجودی کالا: ${counts.inventory}\n` +

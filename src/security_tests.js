@@ -3,7 +3,8 @@ import db from "./database.js";
 import Database from "better-sqlite3";
 import {
   inspectSecurityAssetSchema,
-  applyWeaponWipe
+  applyWeaponWipe,
+  applyRegistryAndTaxWipe
 } from "./security_assets.js";
 
 const OWNER_ID = Number(process.env.OWNER_ID);
@@ -132,6 +133,90 @@ function rollbackTest() {
   return count === 0;
 }
 
+function registryTaxTests() {
+  const test = new Database(":memory:");
+
+  test.exec(`
+    CREATE TABLE montadoria_registry_office (
+      slot INTEGER PRIMARY KEY CHECK(slot=1),
+      owner_id TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE montadoria_tax_cycles (
+      user_id INTEGER PRIMARY KEY,
+      last_at INTEGER NOT NULL DEFAULT 0,
+      debt REAL NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE montadoria_tax_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      amount REAL NOT NULL,
+      description TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `);
+
+  test.prepare(
+    "INSERT INTO montadoria_registry_office VALUES (1,'100',10)"
+  ).run();
+
+  test.prepare(
+    "INSERT INTO montadoria_tax_cycles VALUES (100,1000,750)"
+  ).run();
+
+  test.prepare(
+    "INSERT INTO montadoria_tax_cycles VALUES (200,1000,900)"
+  ).run();
+
+  test.prepare(
+    "INSERT INTO montadoria_tax_logs(user_id,amount,description,created_at) VALUES (100,750,'مالیات',1000)"
+  ).run();
+
+  const result = applyRegistryAndTaxWipe(test, "100", 5000000);
+
+  const office = test.prepare(
+    "SELECT owner_id FROM montadoria_registry_office WHERE slot=1"
+  ).get();
+
+  const targetTax = test.prepare(
+    "SELECT debt,last_at FROM montadoria_tax_cycles WHERE user_id=100"
+  ).get();
+
+  const otherTax = test.prepare(
+    "SELECT debt FROM montadoria_tax_cycles WHERE user_id=200"
+  ).get();
+
+  const logs = test.prepare(
+    "SELECT COUNT(*) n FROM montadoria_tax_logs WHERE user_id=100"
+  ).get().n;
+
+  // دفتر ثبت را به شخص دیگری می‌دهیم؛ پاک‌سازی هدف نباید آن را حذف کند.
+  test.prepare(
+    "INSERT INTO montadoria_registry_office VALUES (1,'200',20)"
+  ).run();
+
+  applyRegistryAndTaxWipe(test, "100", 6000000);
+
+  const otherOffice = test.prepare(
+    "SELECT owner_id FROM montadoria_registry_office WHERE slot=1"
+  ).get();
+
+  const passed =
+    result.officeReleased === 1 &&
+    result.taxCyclesReset === 1 &&
+    !office &&
+    Number(targetTax.debt) === 0 &&
+    Number(targetTax.last_at) === 5000000 &&
+    Number(otherTax.debt) === 900 &&
+    logs === 1 &&
+    otherOffice?.owner_id === "200";
+
+  test.close();
+  return passed;
+}
+
 function requiredSecurityTables() {
   const names = [
     "montadoria_security_exemptions",
@@ -157,19 +242,22 @@ function runTests() {
   const missing = requiredSecurityTables();
   const weapon = weaponTests();
   const rollback = rollbackTest();
+  const registryTax = registryTaxTests();
 
   if (missing.length) {
     errors.push("جداول امنیتی ناقص: " + missing.join("، "));
   }
   if (!weapon) errors.push("آزمون منطق سلاح امانتی ناموفق بود.");
   if (!rollback) errors.push("آزمون بازگشت تراکنش ناموفق بود.");
+  if (!registryTax) errors.push("آزمون دفتر ثبت و بدهی مالیاتی ناموفق بود.");
 
   const report = {
     passed: errors.length === 0,
     checked_at: now(),
     schema_errors: errors,
     weapon_loan_test: weapon,
-    transaction_rollback_test: rollback
+    transaction_rollback_test: rollback,
+    registry_tax_wipe_test: registryTax
   };
 
   db.prepare(`
@@ -202,7 +290,9 @@ export function registerSecurityTests(bot) {
         "ساختار جداول: تأیید\n" +
         "بازگشت سلاح امانتی: تأیید\n" +
         "حفظ سلاح دارنده: تأیید\n" +
-        "بازگشت تراکنش در خطا: تأیید\n\n" +
+        "بازگشت تراکنش در خطا: تأیید\n" +
+        "آزادسازی دفتر ثبت مرکزی: تأیید\n" +
+        "صفرشدن بدهی و حفظ سوابق مالیاتی: تأیید\n\n" +
         "سامانه هنوز فعال نشده است. برای فعال‌سازی دستور جداگانه لازم است."
       );
     }
