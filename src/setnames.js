@@ -220,7 +220,7 @@ function getTagData(telegramId) {
   };
 }
 
-function formatTag(telegramId) {
+export function formatTag(telegramId) {
   const data = getTagData(telegramId);
 
   if (!data.record.latin_name) return null;
