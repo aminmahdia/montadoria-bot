@@ -4,7 +4,8 @@ import Database from "better-sqlite3";
 import {
   inspectSecurityAssetSchema,
   applyWeaponWipe,
-  applyRegistryAndTaxWipe
+  applyRegistryAndTaxWipe,
+  wipeUser
 } from "./security_assets.js";
 
 const OWNER_ID = Number(process.env.OWNER_ID);
@@ -217,6 +218,172 @@ function registryTaxTests() {
   return passed;
 }
 
+
+function fullWipeTests() {
+  const test = new Database(":memory:");
+  try {
+    test.exec(`
+      CREATE TABLE users (
+        telegram_id INTEGER PRIMARY KEY, money INTEGER, infinite_money INTEGER,
+        bank INTEGER, xp INTEGER, level INTEGER, role TEXT, job TEXT, updated_at TEXT
+      );
+      CREATE TABLE montadoria_registry_agents (telegram_id TEXT);
+      CREATE TABLE montadoria_registry_office (
+        slot INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE montadoria_registry_trade_requests (
+        request_id INTEGER PRIMARY KEY, requester_id TEXT, target_id TEXT,
+        action TEXT, amount INTEGER, command_text TEXT, status TEXT,
+        rejection_reason TEXT, created_at INTEGER, expires_at INTEGER,
+        reviewed_by TEXT, reviewed_at INTEGER
+      );
+      CREATE TABLE user_salary_claims (telegram_id TEXT, last_claim_at INTEGER);
+      CREATE TABLE montadoria_tax_cycles (user_id INTEGER PRIMARY KEY, last_at INTEGER, debt REAL);
+      CREATE TABLE player_inventory (telegram_id TEXT, item_code TEXT, quantity INTEGER);
+      CREATE TABLE player_businesses (
+        business_id INTEGER PRIMARY KEY, owner_id TEXT, last_income_at INTEGER, purchased_at INTEGER
+      );
+      CREATE TABLE player_cars (car_id INTEGER PRIMARY KEY, owner_id TEXT, purchased_at INTEGER);
+      CREATE TABLE player_properties (property_id INTEGER PRIMARY KEY, owner_id TEXT);
+      CREATE TABLE black_market_user_licenses (telegram_id TEXT, license_code TEXT, active INTEGER);
+      CREATE TABLE training_sessions (id INTEGER PRIMARY KEY, telegram_id TEXT, status TEXT);
+      CREATE TABLE training_reviews (
+        id INTEGER PRIMARY KEY, telegram_id TEXT, status TEXT, reviewer_id TEXT
+      );
+      CREATE TABLE training_skills (
+        telegram_id TEXT, skill TEXT, points INTEGER, sessions INTEGER
+      );
+      CREATE TABLE training_reject_wait (manager_id TEXT);
+      CREATE TABLE combat_weapon_instances (
+        instance_id INTEGER PRIMARY KEY, weapon_id INTEGER, owner_id TEXT,
+        holder_id TEXT, loan_request_id INTEGER
+      );
+      CREATE TABLE combat_weapon_requests (
+        request_id INTEGER PRIMARY KEY, instance_id INTEGER, from_id TEXT,
+        to_id TEXT, status TEXT, reviewed_at INTEGER
+      );
+      CREATE TABLE combat_loadouts (telegram_id TEXT, weapon_instance_id INTEGER);
+      CREATE TABLE combat_duels (
+        id INTEGER PRIMARY KEY, challenger_id TEXT, opponent_id TEXT, status TEXT
+      );
+      CREATE TABLE montadoria_character_stats (
+        telegram_id TEXT PRIMARY KEY, hp INTEGER, max_hp INTEGER,
+        energy INTEGER, max_energy INTEGER, updated_at INTEGER
+      );
+      CREATE TABLE montadoria_tax_logs (
+        id INTEGER PRIMARY KEY, user_id INTEGER, amount REAL
+      );
+      CREATE TABLE montadoria_security_asset_wipes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, telegram_id TEXT,
+        wiped_by TEXT, wiped_at INTEGER, details_json TEXT
+      );
+    `);
+
+    test.prepare(`INSERT INTO users VALUES
+      (100,500,1,700,80,5,'admin','smith','old'),
+      (200,900,0,300,40,2,'user','farmer','old')`).run();
+
+    test.prepare("INSERT INTO montadoria_registry_agents VALUES ('100'),('200')").run();
+    test.prepare("INSERT INTO montadoria_registry_office VALUES (1,'100',10)").run();
+    test.prepare(`INSERT INTO montadoria_registry_trade_requests VALUES
+      (1,'100','200','buy',10,'cmd','pending',NULL,1,9999999999,NULL,NULL),
+      (2,'200','200','buy',10,'cmd','pending',NULL,1,9999999999,NULL,NULL)`).run();
+
+    test.prepare("INSERT INTO user_salary_claims VALUES ('100',1),('200',1)").run();
+    test.prepare("INSERT INTO montadoria_tax_cycles VALUES (100,10,500),(200,10,900)").run();
+    test.prepare("INSERT INTO montadoria_tax_logs VALUES (1,100,500)").run();
+    test.prepare("INSERT INTO player_inventory VALUES ('100','ore',5),('200','wood',8)").run();
+    test.prepare("INSERT INTO player_businesses VALUES (1,'100',20,30),(2,'200',40,50)").run();
+    test.prepare("INSERT INTO player_cars VALUES (1,'100',30),(2,'200',40)").run();
+    test.prepare("INSERT INTO player_properties VALUES (1,'100'),(2,'200')").run();
+    test.prepare("INSERT INTO black_market_user_licenses VALUES ('100','x',1),('200','y',1)").run();
+    test.prepare("INSERT INTO training_sessions VALUES (1,'100','active'),(2,'200','active')").run();
+    test.prepare("INSERT INTO training_reviews VALUES (1,'100','approved','200'),(2,'200','approved','100')").run();
+    test.prepare("INSERT INTO training_skills VALUES ('100','sword',5,2),('200','archery',7,3)").run();
+    test.prepare("INSERT INTO training_reject_wait VALUES ('100'),('200')").run();
+
+    test.prepare("INSERT INTO combat_weapon_instances VALUES (1,1,'200','100',11)").run();
+    test.prepare("INSERT INTO combat_weapon_instances VALUES (2,1,'100','300',12)").run();
+    test.prepare("INSERT INTO combat_weapon_instances VALUES (3,1,'100','100',NULL)").run();
+    test.prepare("INSERT INTO combat_weapon_instances VALUES (4,1,'400','400',NULL)").run();
+    test.prepare(`INSERT INTO combat_weapon_requests VALUES
+      (11,1,'200','100','accepted',NULL),(12,2,'100','300','accepted',NULL)`).run();
+    test.prepare("INSERT INTO combat_loadouts VALUES ('100',3),('200',4)").run();
+    test.prepare(`INSERT INTO combat_duels VALUES
+      (1,'100','200','active'),(2,'200','300','completed')`).run();
+    test.prepare("INSERT INTO montadoria_character_stats VALUES ('100',10,100,5,80,1)").run();
+
+    const schema = inspectSecurityAssetSchema(test);
+    if (schema.length) throw new Error("ساختار fixture: " + schema.join("، "));
+
+    const result = wipeUser("100", "999", test);
+    const target = test.prepare("SELECT * FROM users WHERE telegram_id=100").get();
+    const other = test.prepare("SELECT * FROM users WHERE telegram_id=200").get();
+    const returned = test.prepare("SELECT * FROM combat_weapon_instances WHERE instance_id=1").get();
+    const transferred = test.prepare("SELECT * FROM combat_weapon_instances WHERE instance_id=2").get();
+    const selfWeapon = test.prepare("SELECT 1 FROM combat_weapon_instances WHERE instance_id=3").get();
+    const unrelatedWeapon = test.prepare("SELECT * FROM combat_weapon_instances WHERE instance_id=4").get();
+    const trade1 = test.prepare("SELECT status,rejection_reason FROM montadoria_registry_trade_requests WHERE request_id=1").get();
+    const trade2 = test.prepare("SELECT status FROM montadoria_registry_trade_requests WHERE request_id=2").get();
+    const stats = test.prepare("SELECT hp,energy FROM montadoria_character_stats WHERE telegram_id='100'").get();
+    const review = test.prepare("SELECT status,reviewer_id FROM training_reviews WHERE id=2").get();
+
+    const checks = [
+      target.money === 0 && target.bank === 0 && target.xp === 0 && target.level === 1,
+      other.money === 900 && other.bank === 300 && other.xp === 40,
+      test.prepare("SELECT COUNT(*) n FROM player_inventory WHERE telegram_id='100'").get().n === 0,
+      test.prepare("SELECT COUNT(*) n FROM player_inventory WHERE telegram_id='200'").get().n === 1,
+      test.prepare("SELECT owner_id FROM player_businesses WHERE business_id=1").get().owner_id === null,
+      test.prepare("SELECT owner_id FROM player_businesses WHERE business_id=2").get().owner_id === '200',
+      test.prepare("SELECT owner_id FROM player_cars WHERE car_id=1").get().owner_id === null,
+      test.prepare("SELECT owner_id FROM player_properties WHERE property_id=1").get().owner_id === null,
+      test.prepare("SELECT COUNT(*) n FROM black_market_user_licenses WHERE telegram_id='100'").get().n === 0,
+      test.prepare("SELECT COUNT(*) n FROM training_skills WHERE telegram_id='100'").get().n === 0,
+      test.prepare("SELECT status FROM training_sessions WHERE id=1").get().status === 'security_cancelled',
+      test.prepare("SELECT status FROM training_sessions WHERE id=2").get().status === 'active',
+      review.status === 'security_wiped' && review.reviewer_id === null,
+      test.prepare("SELECT COUNT(*) n FROM training_reject_wait WHERE manager_id='100'").get().n === 0,
+      trade1.status === 'security_cancelled' && Boolean(trade1.rejection_reason),
+      trade2.status === 'pending',
+      test.prepare("SELECT COUNT(*) n FROM montadoria_registry_agents WHERE telegram_id='100'").get().n === 0,
+      test.prepare("SELECT COUNT(*) n FROM user_salary_claims WHERE telegram_id='100'").get().n === 0,
+      Number(test.prepare("SELECT debt FROM montadoria_tax_cycles WHERE user_id=100").get().debt) === 0,
+      Number(test.prepare("SELECT debt FROM montadoria_tax_cycles WHERE user_id=200").get().debt) === 900,
+      test.prepare("SELECT COUNT(*) n FROM montadoria_tax_logs WHERE user_id=100").get().n === 1,
+      !test.prepare("SELECT 1 FROM montadoria_registry_office WHERE owner_id='100'").get(),
+      returned.owner_id === '200' && returned.holder_id === '200',
+      transferred.owner_id === '300' && transferred.holder_id === '300',
+      !selfWeapon,
+      unrelatedWeapon.owner_id === '400' && unrelatedWeapon.holder_id === '400',
+      test.prepare("SELECT COUNT(*) n FROM combat_loadouts WHERE telegram_id='100'").get().n === 0,
+      test.prepare("SELECT status FROM combat_duels WHERE id=1").get().status === 'cancelled',
+      test.prepare("SELECT status FROM combat_duels WHERE id=2").get().status === 'completed',
+      stats.hp === 100 && stats.energy === 80,
+      test.prepare("SELECT COUNT(*) n FROM montadoria_security_asset_wipes WHERE telegram_id='100'").get().n === 1
+    ];
+
+    if (checks.some(x => !x)) throw new Error("حداقل یکی از کنترل‌های پاک‌سازی کامل ناموفق بود.");
+
+    test.exec(`
+      CREATE TRIGGER force_wipe_rollback
+      BEFORE INSERT ON montadoria_security_asset_wipes
+      BEGIN SELECT RAISE(ABORT, 'forced rollback test'); END;
+    `);
+    let failed = false;
+    try { wipeUser("200", "999", test); } catch { failed = true; }
+
+    const rollbackUser = test.prepare("SELECT money FROM users WHERE telegram_id=200").get();
+    const rollbackInventory = test.prepare("SELECT COUNT(*) n FROM player_inventory WHERE telegram_id='200'").get().n;
+
+    if (!failed || rollbackUser.money !== 900 || rollbackInventory !== 1) {
+      throw new Error("بازگشت کامل تراکنش پاک‌سازی در خطا ناموفق بود.");
+    }
+    return true;
+  } finally {
+    test.close();
+  }
+}
+
 function requiredSecurityTables() {
   const names = [
     "montadoria_security_exemptions",
@@ -243,6 +410,12 @@ function runTests() {
   const weapon = weaponTests();
   const rollback = rollbackTest();
   const registryTax = registryTaxTests();
+  let fullWipe = false;
+  try {
+    fullWipe = fullWipeTests();
+  } catch (error) {
+    errors.push("آزمون پاک‌سازی کامل: " + error.message);
+  }
 
   if (missing.length) {
     errors.push("جداول امنیتی ناقص: " + missing.join("، "));
@@ -250,6 +423,7 @@ function runTests() {
   if (!weapon) errors.push("آزمون منطق سلاح امانتی ناموفق بود.");
   if (!rollback) errors.push("آزمون بازگشت تراکنش ناموفق بود.");
   if (!registryTax) errors.push("آزمون دفتر ثبت و بدهی مالیاتی ناموفق بود.");
+  if (!fullWipe) errors.push("آزمون کامل پاک‌سازی دارایی‌ها ناموفق بود.");
 
   const report = {
     passed: errors.length === 0,
@@ -257,7 +431,8 @@ function runTests() {
     schema_errors: errors,
     weapon_loan_test: weapon,
     transaction_rollback_test: rollback,
-    registry_tax_wipe_test: registryTax
+    registry_tax_wipe_test: registryTax,
+    full_asset_wipe_test: fullWipe
   };
 
   db.prepare(`

@@ -28,7 +28,7 @@ const REQUIRED = {
   users: ["telegram_id","money","infinite_money","bank","xp","level","role","job","updated_at"],
   montadoria_registry_agents: ["telegram_id"],
   montadoria_registry_office: ["slot","owner_id","updated_at"],
-  montadoria_registry_trade_requests: ["requester_id","target_id","status","reviewed_by","reviewed_at"],
+  montadoria_registry_trade_requests: ["requester_id","target_id","status","rejection_reason","reviewed_by","reviewed_at"],
   user_salary_claims: ["telegram_id","last_claim_at"],
   montadoria_tax_cycles: ["user_id","last_at","debt"],
   player_inventory: ["telegram_id","item_code","quantity"],
@@ -204,9 +204,9 @@ function validateTarget(id) {
   return null;
 }
 
-function getCounts(id) {
-  const q = (sql, ...args) => Number(db.prepare(sql).get(...args)?.n || 0);
-  const user = db.prepare(
+export function getCounts(id, database = db) {
+  const q = (sql, ...args) => Number(database.prepare(sql).get(...args)?.n || 0);
+  const user = database.prepare(
     "SELECT money,bank,xp,infinite_money FROM users WHERE telegram_id=?"
   ).get(Number(id)) || {};
 
@@ -217,7 +217,7 @@ function getCounts(id) {
     infinite_money: Number(user.infinite_money || 0),
     registry_agent: q("SELECT COUNT(*) n FROM montadoria_registry_agents WHERE telegram_id=?", id),
     registry_office: q("SELECT COUNT(*) n FROM montadoria_registry_office WHERE slot=1 AND owner_id=?", id),
-    tax_debt: Number(db.prepare(
+    tax_debt: Number(database.prepare(
       "SELECT debt FROM montadoria_tax_cycles WHERE user_id=?"
     ).get(Number(id))?.debt || 0),
     pending_trades: q("SELECT COUNT(*) n FROM montadoria_registry_trade_requests WHERE status='pending' AND (requester_id=? OR target_id=?)", id, id),
@@ -234,60 +234,60 @@ function getCounts(id) {
   };
 }
 
-function wipeUser(id, ownerId) {
-  const schemaErrors = inspectSecurityAssetSchema();
+export function wipeUser(id, ownerId, database = db) {
+  const schemaErrors = inspectSecurityAssetSchema(database);
   if (schemaErrors.length) {
     throw new Error("ساختار دیتابیس کامل نیست: " + schemaErrors.join("؛ "));
   }
 
-  const details = db.transaction(() => {
-    const before = getCounts(id);
-    const weapons = applyWeaponWipe(db, id);
-    const registryTax = applyRegistryAndTaxWipe(db, id, Date.now());
+  const details = database.transaction(() => {
+    const before = getCounts(id, database);
+    const weapons = applyWeaponWipe(database, id);
+    const registryTax = applyRegistryAndTaxWipe(database, id, Date.now());
 
-    db.prepare("DELETE FROM player_inventory WHERE telegram_id=?").run(id);
+    database.prepare("DELETE FROM player_inventory WHERE telegram_id=?").run(id);
 
-    db.prepare(`
+    database.prepare(`
       UPDATE player_businesses
       SET owner_id=NULL, last_income_at=0, purchased_at=NULL
       WHERE owner_id=?
     `).run(id);
 
-    db.prepare(`
+    database.prepare(`
       UPDATE player_cars
       SET owner_id=NULL, purchased_at=NULL
       WHERE owner_id=?
     `).run(id);
 
-    db.prepare(
+    database.prepare(
       "UPDATE player_properties SET owner_id=NULL WHERE owner_id=?"
     ).run(id);
 
-    db.prepare(
+    database.prepare(
       "DELETE FROM black_market_user_licenses WHERE telegram_id=?"
     ).run(id);
 
-    db.prepare("DELETE FROM training_skills WHERE telegram_id=?").run(id);
+    database.prepare("DELETE FROM training_skills WHERE telegram_id=?").run(id);
 
-    db.prepare(`
+    database.prepare(`
       UPDATE training_sessions
       SET status='security_cancelled'
       WHERE telegram_id=? AND status='active'
     `).run(id);
 
-    db.prepare(`
+    database.prepare(`
       UPDATE training_reviews
       SET status='security_wiped',
           reviewer_id=CASE WHEN reviewer_id=? THEN NULL ELSE reviewer_id END
       WHERE telegram_id=? OR reviewer_id=?
     `).run(id, id, id);
 
-    db.prepare(
+    database.prepare(
       "DELETE FROM training_reject_wait WHERE manager_id=?"
     ).run(id);
 
     // لغو درخواست‌های مالی معلق و حفظ سابقه آن‌ها
-    db.prepare(`
+    database.prepare(`
       UPDATE montadoria_registry_trade_requests
       SET status='security_cancelled',
           rejection_reason='لغو به‌دلیل پاک‌سازی امنیتی',
@@ -298,28 +298,28 @@ function wipeUser(id, ownerId) {
     `).run(String(ownerId), now(), id, id);
 
     // حذف مجوز مأمور ثبت و سابقه دریافت حقوق روزانه
-    db.prepare(
+    database.prepare(
       "DELETE FROM montadoria_registry_agents WHERE telegram_id=?"
     ).run(id);
 
-    db.prepare(
+    database.prepare(
       "DELETE FROM user_salary_claims WHERE telegram_id=?"
     ).run(id);
 
-    db.prepare(`
+    database.prepare(`
       UPDATE combat_duels
       SET status='cancelled'
       WHERE (challenger_id=? OR opponent_id=?)
         AND status IN ('pending','active')
     `).run(id, id);
 
-    db.prepare(`
+    database.prepare(`
       UPDATE montadoria_character_stats
       SET hp=max_hp, energy=max_energy, updated_at=?
       WHERE telegram_id=?
     `).run(now(), id);
 
-    db.prepare(`
+    database.prepare(`
       UPDATE users
       SET money=0, infinite_money=0, bank=0, xp=0, level=1, job=NULL,
           role='user', updated_at=?
@@ -327,7 +327,7 @@ function wipeUser(id, ownerId) {
     `).run(new Date().toISOString(), Number(id));
 
     const record = { before, weapons, registryTax };
-    db.prepare(`
+    database.prepare(`
       INSERT INTO montadoria_security_asset_wipes
         (telegram_id,wiped_by,wiped_at,details_json)
       VALUES (?,?,?,?)
