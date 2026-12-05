@@ -537,4 +537,89 @@ export function registerSecurityBan(bot) {
 
     if (chunk.trim()) await ctx.reply(chunk);
   });
+
+  bot.hears(/^#آزمایش_دسترسی_امنیتی$/u, async ctx => {
+    if (!owner(ctx)) {
+      await ctx.reply("فقط مالک اصلی اجازه اجرای این بررسی را دارد.");
+      return;
+    }
+
+    let groups;
+    try {
+      groups = getGroups();
+    } catch (error) {
+      await ctx.reply("خطا در خواندن فهرست گروه‌ها: " + String(error.message || error));
+      return;
+    }
+
+    if (!groups.length) {
+      await ctx.reply("هیچ گروه فعالی در فهرست گروه‌های امنیتی ثبت نشده است.");
+      return;
+    }
+
+    let me;
+    try {
+      me = await ctx.api.getMe();
+    } catch (error) {
+      await ctx.reply("دریافت شناسه ربات از تلگرام ناموفق بود: " + String(error.message || error));
+      return;
+    }
+
+    const results = [];
+    let usable = 0;
+
+    for (const chatId of groups) {
+      try {
+        const member = await ctx.api.getChatMember(chatId, me.id);
+        const isAdmin = member.status === "creator" || member.status === "administrator";
+        const canRestrict = member.status === "creator" ||
+          (member.status === "administrator" && member.can_restrict_members === true);
+
+        if (canRestrict) usable++;
+
+        let status;
+        if (member.status === "creator") status = "مالک گروه";
+        else if (member.status === "administrator") status = "مدیر";
+        else if (member.status === "member") status = "عضو عادی";
+        else if (member.status === "restricted") status = "محدودشده";
+        else if (member.status === "left") status = "خارج‌شده";
+        else if (member.status === "kicked") status = "مسدود";
+        else status = String(member.status || "نامشخص");
+
+        results.push(
+          `گروه: ${chatId}\n` +
+          `وضعیت ربات: ${status}\n` +
+          `مدیر گروه: ${isAdmin ? "بله" : "خیر"}\n` +
+          `مجوز مسدودکردن اعضا: ${canRestrict ? "دارد" : "ندارد"}\n` +
+          `نتیجه: ${canRestrict ? "قابل استفاده برای محرومیت" : "غیرقابل استفاده"}`
+        );
+      } catch (error) {
+        results.push(
+          `گروه: ${chatId}\n` +
+          "وضعیت: بررسی ناموفق\n" +
+          `خطا: ${String(error.message || error).slice(0, 300)}`
+        );
+      }
+    }
+
+    const header =
+      "گزارش آزمایش دسترسی امنیتی\n" +
+      `شناسه ربات: ${me.id}\n` +
+      `گروه‌های بررسی‌شده: ${groups.length}\n` +
+      `گروه‌های دارای مجوز لازم: ${usable}\n` +
+      "این بررسی فقط‌خواندنی بود و هیچ عضوی مسدود یا آزاد نشد.\n\n";
+
+    let message = header;
+    for (const item of results) {
+      const part = item + "\n\n";
+      if ((message + part).length > 3500) {
+        await ctx.reply(message);
+        message = "";
+      }
+      message += part;
+    }
+    if (message.trim()) await ctx.reply(message);
+  });
+
+
 }
