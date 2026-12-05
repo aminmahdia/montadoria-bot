@@ -9,7 +9,8 @@ import {
 } from "./security_assets.js";
 import {
   applyGroupBan,
-  releaseGroupBans
+  releaseGroupBans,
+  inspectGroupBanPermissions
 } from "./security_ban.js";
 
 const OWNER_ID = Number(process.env.OWNER_ID);
@@ -389,6 +390,56 @@ function fullWipeTests() {
 }
 
 
+async function groupBanPermissionPreflightTests() {
+  const groups = [-100111, -100222];
+
+  const apiAllowed = {
+    async getMe() { return { id: 999 }; },
+    async getChatMember(chatId, userId) {
+      if (userId !== 999) throw new Error("wrong_bot_id");
+      return chatId === groups[0]
+        ? { status: "creator" }
+        : { status: "administrator", can_restrict_members: true };
+    }
+  };
+
+  const allowed = await inspectGroupBanPermissions(apiAllowed, groups);
+  if (!allowed.ok || allowed.total !== 2) {
+    throw new Error("دسترسی معتبر همه گروه‌ها تأیید نشد.");
+  }
+
+  const apiDenied = {
+    async getMe() { return { id: 999 }; },
+    async getChatMember(chatId) {
+      return chatId === groups[0]
+        ? { status: "administrator", can_restrict_members: true }
+        : { status: "administrator", can_restrict_members: false };
+    }
+  };
+
+  const denied = await inspectGroupBanPermissions(apiDenied, groups);
+  if (denied.ok || denied.results.filter(item => !item.allowed).length !== 1) {
+    throw new Error("نبود مجوز در یک گروه به‌درستی مانع تأیید نشد.");
+  }
+
+  const apiError = {
+    async getMe() { return { id: 999 }; },
+    async getChatMember() { throw new Error("simulated_api_error"); }
+  };
+
+  const failed = await inspectGroupBanPermissions(apiError, groups);
+  if (failed.ok || failed.results.some(item => item.allowed)) {
+    throw new Error("خطای API به‌عنوان دسترسی معتبر پذیرفته شد.");
+  }
+
+  const empty = await inspectGroupBanPermissions(apiAllowed, []);
+  if (empty.ok || empty.total !== 0) {
+    throw new Error("فهرست خالی گروه‌ها نباید مجاز تلقی شود.");
+  }
+
+  return true;
+}
+
 async function groupBanPersistenceTests() {
   const test = new Database(":memory:");
   try {
@@ -481,6 +532,13 @@ async function runTests() {
   } catch (error) {
     errors.push("آزمون ثبت و رفع محرومیت گروهی: " + error.message);
   }
+
+  let groupBanPermissionPreflight = false;
+  try {
+    groupBanPermissionPreflight = await groupBanPermissionPreflightTests();
+  } catch (error) {
+    errors.push("آزمون پیش‌بررسی مجوز گروه‌ها: " + error.message);
+  }
   let fullWipe = false;
   try {
     fullWipe = fullWipeTests();
@@ -495,6 +553,7 @@ async function runTests() {
   if (!rollback) errors.push("آزمون بازگشت تراکنش ناموفق بود.");
   if (!registryTax) errors.push("آزمون دفتر ثبت و بدهی مالیاتی ناموفق بود.");
   if (!groupBanPersistence) errors.push("آزمون ثبت و رفع محرومیت گروهی ناموفق بود.");
+  if (!groupBanPermissionPreflight) errors.push("آزمون پیش‌بررسی مجوز گروه‌ها ناموفق بود.");
   if (!fullWipe) errors.push("آزمون کامل پاک‌سازی دارایی‌ها ناموفق بود.");
 
   const report = {
@@ -505,6 +564,7 @@ async function runTests() {
     transaction_rollback_test: rollback,
     registry_tax_wipe_test: registryTax,
     group_ban_persistence_test: groupBanPersistence,
+    group_ban_permission_preflight_test: groupBanPermissionPreflight,
     full_asset_wipe_test: fullWipe
   };
 

@@ -68,6 +68,65 @@ function getBan(id) {
   `).get(String(id));
 }
 
+export async function inspectGroupBanPermissions(api, groups = getGroups()) {
+  const results = [];
+
+  if (!Array.isArray(groups) || groups.length === 0) {
+    return { ok: false, total: 0, results };
+  }
+
+  let botId;
+  try {
+    const me = await api.getMe();
+    botId = Number(me?.id);
+    if (!Number.isSafeInteger(botId) || botId <= 0) {
+      throw new Error("شناسه ربات از تلگرام دریافت نشد.");
+    }
+  } catch (error) {
+    const message = String(error?.message || error);
+    return {
+      ok: false,
+      total: groups.length,
+      results: groups.map(chatId => ({
+        chatId: Number(chatId),
+        allowed: false,
+        status: null,
+        error: message
+      }))
+    };
+  }
+
+  for (const rawChatId of groups) {
+    const chatId = Number(rawChatId);
+    try {
+      const member = await api.getChatMember(chatId, botId);
+      const allowed = member?.status === "creator" ||
+        (member?.status === "administrator" &&
+         member?.can_restrict_members === true);
+
+      results.push({
+        chatId,
+        allowed,
+        status: member?.status || "unknown",
+        error: allowed ? null : "ربات مدیر دارای مجوز مسدودکردن اعضا نیست."
+      });
+    } catch (error) {
+      results.push({
+        chatId,
+        allowed: false,
+        status: null,
+        error: String(error?.message || error)
+      });
+    }
+  }
+
+  return {
+    ok: results.length === groups.length && results.every(item => item.allowed),
+    total: groups.length,
+    results
+  };
+}
+
 function isCurrentlyBanned(id) {
   return Boolean(getBan(id));
 }
@@ -301,6 +360,24 @@ async function confirmBan(ctx, id) {
     now() - Number(scan.checked_at) > 600
   ) {
     await ctx.reply("گزارش تخلف دیگر معتبر یا تازه نیست؛ محرومیت اعمال نشد.");
+    return;
+  }
+
+  const access = await inspectGroupBanPermissions(ctx.api);
+
+  if (!access.ok) {
+    const details = access.results
+      .filter(item => !item.allowed)
+      .map(item =>
+        `گروه ${item.chatId}: ${item.error || "مجوز لازم تأیید نشد"}`
+      )
+      .join("\\n");
+
+    await ctx.reply(
+      "محرومیت فعال نشد؛ پیش‌بررسی مجوز گروه‌ها ناموفق بود.\\n" +
+      (details || "هیچ گروه فعال و قابل بررسی برای محرومیت پیدا نشد.") +
+      "\\n\\nدرخواست تأیید تا پایان مهلت خود باقی می‌ماند. پس از اصلاح دسترسی ربات، تأیید را دوباره اجرا کن."
+    );
     return;
   }
 
