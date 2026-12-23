@@ -61,27 +61,57 @@ function isManager(ctx) {
   );
 }
 
+
+function hasV2BattleTables() {
+ const result = db.prepare(
+  "SELECT COUNT(*) AS total FROM sqlite_master " +
+  "WHERE type='table' AND name IN " +
+  "('combat_battles_v2','combat_battle_players_v2')"
+ ).get();
+
+ return Number(result?.total || 0) === 2;
+}
+
+function hasOpenV2Battle(id) {
+ if (!hasV2BattleTables()) return false;
+
+ return Boolean(db.prepare(
+  "SELECT 1 FROM combat_battles_v2 b " +
+  "LEFT JOIN combat_battle_players_v2 p ON p.battle_id=b.id " +
+  "WHERE b.status IN ('pending','active') " +
+  "AND (p.user_id=? OR b.invited_id=?) LIMIT 1"
+ ).get(String(id), String(id)));
+}
+
+function hasOpenV2BattleForPair(a, b) {
+ if (!hasV2BattleTables()) return false;
+
+ return Boolean(db.prepare(
+  "SELECT 1 FROM combat_battles_v2 b " +
+  "LEFT JOIN combat_battle_players_v2 p ON p.battle_id=b.id " +
+  "WHERE b.status IN ('pending','active') " +
+  "AND (p.user_id IN (?,?) OR b.invited_id IN (?,?)) LIMIT 1"
+ ).get(String(a), String(b), String(a), String(b)));
+}
+
 function hasOpenDuel(id) {
-  return Boolean(db.prepare(`
-    SELECT 1
-    FROM combat_duels
-    WHERE status IN ('pending','active')
-      AND (challenger_id=? OR opponent_id=?)
-    LIMIT 1
-  `).get(String(id), String(id)));
+ const legacy = Boolean(db.prepare(
+  "SELECT 1 FROM combat_duels " +
+  "WHERE status IN ('pending','active') " +
+  "AND (challenger_id=? OR opponent_id=?) LIMIT 1"
+ ).get(String(id), String(id)));
+
+ return legacy || hasOpenV2Battle(id);
 }
 
 function hasOpenDuelForPair(a, b) {
-  return Boolean(db.prepare(`
-    SELECT 1
-    FROM combat_duels
-    WHERE status IN ('pending','active')
-      AND (
-        challenger_id IN (?,?) OR
-        opponent_id IN (?,?)
-      )
-    LIMIT 1
-  `).get(String(a), String(b), String(a), String(b)));
+ const legacy = Boolean(db.prepare(
+  "SELECT 1 FROM combat_duels " +
+  "WHERE status IN ('pending','active') " +
+  "AND (challenger_id IN (?,?) OR opponent_id IN (?,?)) LIMIT 1"
+ ).get(String(a), String(b), String(a), String(b)));
+
+ return legacy || hasOpenV2BattleForPair(a, b);
 }
 
 function clearLoadout(userId, instanceId) {

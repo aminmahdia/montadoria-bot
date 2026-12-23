@@ -5,6 +5,7 @@ import {
   xpAwardText,
   deductCombatTimeoutXP
 } from "./xp.js";
+import { sendCombatReport, flushCombatReports } from "./combat_reports.js";
 
 const TURN_SECONDS = 180;
 const DEFENSE_SECONDS = 15;
@@ -155,39 +156,111 @@ function styleOf(text) {
  if (/سریع|پیاپی|پی‌درپی|چابک/u.test(text)) return "quick";
  return "normal";
 }
-function energyCost(style) { return style==="heavy" ? 40 : style==="quick" ? 25 : 15; }
+function energyCost(style) { return style==="heavy" ? 35 : style==="quick" ? 22 : 12; }
 function skill(id, kind) {
  const r=db.prepare(`SELECT COALESCE(SUM(points),0) points FROM training_skills
  WHERE telegram_id=? AND (skill LIKE ? OR skill LIKE ?)`
  ).get(String(id),`%${kind}%`,`%${kind==="شمشیر"?"سلاح":kind}%`);
  return Math.min(20,Math.floor(Number(r?.points||0)/20));
 }
+
+function isDamageResistantRace(userId) {
+ const table = db.prepare(
+  "SELECT 1 FROM sqlite_master WHERE type='table' AND name='observer_races'"
+ ).get();
+
+ if (!table) return false;
+
+ const race = db.prepare(
+  "SELECT race FROM observer_races WHERE telegram_id=?"
+ ).get(String(userId))?.race;
+
+ return race === "خون‌آشام" || race === "گرگینه";
+}
+
 function strike(attacker, defender, attackText, defenseText) {
- const w=attacker.weapon_name ? {
-  name:attacker.weapon_name,kind:attacker.weapon_kind,
-  damage:Number(attacker.weapon_damage),speed:Number(attacker.weapon_speed),
-  reach:Number(attacker.weapon_reach)
+ const w = attacker.weapon_name ? {
+  name: attacker.weapon_name,
+  kind: attacker.weapon_kind,
+  damage: Number(attacker.weapon_damage),
+  speed: Number(attacker.weapon_speed),
+  reach: Number(attacker.weapon_reach)
  } : null;
- if (!w) return {damage:0,text:"سلاح ثبت‌شده برای این مبارز در دسترس نیست."};
- const style=styleOf(attackText);
- const cost=energyCost(style);
- const actualStyle=style;
- const actualCost=cost;
- const trained=skill(attacker.user_id,w.kind);
- const hit=randomInt(1,21)+Number(w.speed)+trained+(actualStyle==="heavy"?7:actualStyle==="quick"?2:0);
- let guard=10+randomInt(1,11);
+
+ if (!w) {
+  return {
+   damage: 0,
+   text: "سلاح ثبت‌شده برای این مبارز در دسترس نیست."
+  };
+ }
+
+ const style = styleOf(attackText);
+ const actualCost = energyCost(style);
+ const trained = skill(attacker.user_id, w.kind);
+
+ const hit =
+  randomInt(1, 21) +
+  Number(w.speed) +
+  trained +
+  (style === "heavy" ? 7 : style === "quick" ? 2 : 0);
+
+ let guard = 10 + randomInt(1, 11);
+
  if (defenseText) {
   if (/جاخالی|گریز|کنار می‌روم|خم می‌شوم|عقب می‌روم/u.test(defenseText)) {
-   guard+=5;
-   if(randomInt(1,101)<=35) return {damage:0,text:"جاخالی موفق بود؛ ضربه کاملاً رد شد.",cost:actualCost,defenseCost:10};
-  } else guard+=10;
+   guard += 5;
+
+   if (randomInt(1, 101) <= 35) {
+    return {
+     damage: 0,
+     text: "جاخالی موفق بود؛ ضربه کاملاً رد شد.",
+     cost: actualCost,
+     defenseCost: 8
+    };
+   }
+  } else {
+   guard += 10;
+  }
  }
- if (defenseText && hit<=guard) return {damage:0,text:"دفاع موفق بود؛ آسیبی وارد نشد.",cost:actualCost,defenseCost:10};
- if (!defenseText && hit<=guard) return {damage:0,text:"ضربه به هدف نرسید.",cost:actualCost,defenseCost:0};
- let damage=Number(w.damage)+randomInt(-3,6)+trained+(actualStyle==="heavy"?6:actualStyle==="quick"?-4:0);
- damage=Math.max(2,Math.min(35,damage));
- return {damage,text:`ضربه وارد شد؛ ${damage} آسیب.`,cost:actualCost,defenseCost:defenseText?10:0};
+
+ if (defenseText && hit <= guard) {
+  return {
+   damage: 0,
+   text: "دفاع موفق بود؛ آسیبی وارد نشد.",
+   cost: actualCost,
+   defenseCost: 8
+  };
+ }
+
+ if (!defenseText && hit <= guard) {
+  return {
+   damage: 0,
+   text: "ضربه به هدف نرسید.",
+   cost: actualCost,
+   defenseCost: 0
+  };
+ }
+
+ let damage =
+  Number(w.damage) +
+  randomInt(-3, 6) +
+  trained +
+  (style === "heavy" ? 6 : style === "quick" ? -4 : 0);
+
+ damage = Math.max(2, Math.min(35, damage));
+
+ if (isDamageResistantRace(defender.user_id)) {
+  damage = Math.max(1, Math.floor(damage / 2));
+ }
+
+ return {
+  damage,
+  text: "ضربه وارد شد؛ " + damage + " آسیب.",
+  cost: actualCost,
+  defenseCost: defenseText ? 8 : 0
+ };
 }
+
 function nextLiving(id, from) {
  const rows=activePlayers(id);
  if(rows.length<=1) return rows[0] || null;
@@ -214,35 +287,72 @@ function checkEnd(id) {
   players:rows
  } : {draw:true};
 }
+
 function applyAttack(id, attackerId, targetId, attackText, defenseText=null) {
- const a=player(id,attackerId), t=player(id,targetId);
- if(!a||!t||!a.active||!t.active||a.hp<=0||t.hp<=0) return {error:"target"};
- const result=strike(a,t,attackText,defenseText);
- const defenseCost=result.defenseCost||0;
- db.prepare(`UPDATE combat_battle_players_v2 SET energy=MIN(100,MAX(0,energy-?)+8) WHERE battle_id=? AND user_id=?`)
-  .run(result.cost||15,id,String(attackerId));
- if(defenseText) db.prepare(`UPDATE combat_battle_players_v2 SET energy=MIN(100,MAX(0,energy-?)+8) WHERE battle_id=? AND user_id=?`)
-  .run(defenseCost,id,String(targetId));
- db.prepare("UPDATE combat_battle_players_v2 SET hp=MAX(0,hp-?) WHERE battle_id=? AND user_id=?")
-  .run(result.damage,id,String(targetId));
- if(result.damage>0) db.prepare("UPDATE combat_battle_players_v2 SET active=0 WHERE battle_id=? AND user_id=? AND hp<=0")
-  .run(id,String(targetId));
+ const a = player(id, attackerId);
+ const t = player(id, targetId);
+
+ if (!a || !t || !a.active || !t.active || a.hp <= 0 || t.hp <= 0) {
+  return { error: "target" };
+ }
+
+ const result = strike(a, t, attackText, defenseText);
+ const defenseCost = result.defenseCost || 0;
+
+ db.prepare(
+  "UPDATE combat_battle_players_v2 " +
+  "SET energy=MIN(100,MAX(0,energy-?)+10) " +
+  "WHERE battle_id=? AND user_id=?"
+ ).run(result.cost ?? 12, id, String(attackerId));
+
+ if (defenseCost > 0) {
+  db.prepare(
+   "UPDATE combat_battle_players_v2 " +
+   "SET energy=MAX(0,energy-?) " +
+   "WHERE battle_id=? AND user_id=?"
+  ).run(defenseCost, id, String(targetId));
+ }
+
+ db.prepare(
+  "UPDATE combat_battle_players_v2 " +
+  "SET hp=MAX(0,hp-?) WHERE battle_id=? AND user_id=?"
+ ).run(result.damage, id, String(targetId));
+
+ if (result.damage > 0) {
+  db.prepare(
+   "UPDATE combat_battle_players_v2 " +
+   "SET active=0 WHERE battle_id=? AND user_id=? AND hp<=0"
+  ).run(id, String(targetId));
+ }
 
  const persistPlayer = userId => {
-  const current=player(id,userId);
-  if(!current)return;
-  db.prepare(`
-   INSERT INTO montadoria_character_stats(telegram_id,hp,energy,updated_at)
-   VALUES(?,?,?,?)
-   ON CONFLICT(telegram_id) DO UPDATE SET
-    hp=excluded.hp,energy=excluded.energy,updated_at=excluded.updated_at
-  `).run(String(userId),Number(current.hp),Number(current.energy),now());
+  const current = player(id, userId);
+  if (!current) return;
+
+  db.prepare(
+   "INSERT INTO montadoria_character_stats(telegram_id,hp,energy,updated_at) " +
+   "VALUES(?,?,?,?) " +
+   "ON CONFLICT(telegram_id) DO UPDATE SET " +
+   "hp=excluded.hp,energy=excluded.energy,updated_at=excluded.updated_at"
+  ).run(
+   String(userId),
+   Number(current.hp),
+   Number(current.energy),
+   now()
+  );
  };
+
  persistPlayer(attackerId);
  persistPlayer(targetId);
 
- return {damage:result.damage,text:result.text,attacker:String(attackerId),target:String(targetId)};
+ return {
+  damage: result.damage,
+  text: result.text,
+  attacker: String(attackerId),
+  target: String(targetId)
+ };
 }
+
 function panelText(id) {
  const b=db.prepare("SELECT * FROM combat_battles_v2 WHERE id=?").get(id);
  const rows=db.prepare("SELECT * FROM combat_battle_players_v2 WHERE battle_id=? ORDER BY turn_order").all(id);
@@ -253,9 +363,69 @@ function panelText(id) {
  if(b.last_notice) out+=`\n\n━━━━━━━━━━━━\n${b.last_notice}`;
  return out;
 }
+
+async function reportV2Terminal(api, id, battleRow = null) {
+ const b = battleRow ||
+  db.prepare("SELECT * FROM combat_battles_v2 WHERE id=?").get(id);
+
+ if (!b || !["finished", "draw", "cancelled"].includes(String(b.status))) {
+  return false;
+ }
+
+ const players = db.prepare(
+  "SELECT * FROM combat_battle_players_v2 " +
+  "WHERE battle_id=? ORDER BY turn_order"
+ ).all(id);
+
+ const statusText = {
+  finished: "پایان با برنده",
+  draw: "پایان توافقی یا مساوی",
+  cancelled: "لغو مبارزه"
+ }[b.status];
+
+ const modeText =
+  b.mode === "duel" ? "دوئل" :
+  b.mode === "team" ? "تیمی" : "چندنفره آزاد";
+
+ const winners = b.winner_team == null ? [] : players.filter(
+  p => String(p.team || p.user_id) === String(b.winner_team)
+ );
+
+ const details = players.map(p =>
+  name(p.user_id) +
+  (p.team ? " [" + p.team + "]" : "") +
+  " | سلامت: " + p.hp + "/100" +
+  " | انرژی: " + p.energy + "/100" +
+  " | " + (p.active && p.hp > 0 ? "در میدان" : "خارج‌شده")
+ ).join("\n");
+
+ const reportText = [
+  "گزارش مرکزی مبارزه",
+  "شماره میدان: " + id,
+  "نوع مبارزه: " + modeText,
+  "نتیجه: " + statusText,
+  winners.length
+   ? "برنده: " + winners.map(p => name(p.user_id)).join("، ")
+   : "",
+  details,
+  b.last_notice ? "رویداد نهایی: " + b.last_notice : ""
+ ].filter(Boolean).join("\n");
+
+ return sendCombatReport(
+  api,
+  "combat-v2:" + id + ":" + b.status,
+  reportText
+ );
+}
+
 async function panel(api,id) {
  const b=db.prepare("SELECT * FROM combat_battles_v2 WHERE id=?").get(id);
  if(!b)return;
+ if (["finished", "draw", "cancelled"].includes(String(b.status))) {
+  reportV2Terminal(api, id, b).catch(error => {
+   console.error("Combat V2 report error:", error);
+  });
+ }
  const text=panelText(id);
  const keyboard=b.status==="active"?{
   inline_keyboard:[
@@ -464,7 +634,7 @@ function submit(id,uid,chat,targetId,raw) {
    counterTarget=target || (enemies.length===1?enemies[0]:null);
    if(!counterTarget||!enemies.some(p=>p.user_id===counterTarget.user_id))return {error:"target_after_defense"};
   }
-  const requiredEnergy=10+(parsed.combined?energyCost(styleOf(parsed.attack)):0);
+  const requiredEnergy=8+(parsed.combined?energyCost(styleOf(parsed.attack)):0);
   if(Number(mine.energy||0)<requiredEnergy)
    return {error:"energy",required:requiredEnergy,available:Number(mine.energy||0)};
   const incoming=applyAttack(id,b.attacker_id,uidS,b.attack_text || "حمله",parsed.defense);
@@ -714,7 +884,19 @@ export function registerCombatV2(bot) {
 حداکثر ۱۲ شرکت‌کننده در هر میدان و ۱۰۰ میدان هم‌زمان.
 رول باید معنادار باشد؛ قدرت‌های نژادی در مبارزه مجاز نیستند.`);
  });
+ let lastReportFlush = 0;
  const timer=setInterval(async()=>{
+  const reportTick = now();
+
+  if (reportTick - lastReportFlush >= 30) {
+   lastReportFlush = reportTick;
+   try {
+    await flushCombatReports(bot.api);
+   } catch (error) {
+    console.error("Combat report flush error:", error);
+   }
+  }
+
   db.prepare("UPDATE combat_battles_v2 SET status='expired',phase='finished' WHERE mode='duel' AND status='pending' AND created_at<=?").run(now()-15*60);
   const due=db.prepare(`SELECT id FROM combat_battles_v2 WHERE status='active' AND
   ((phase='attack' AND deadline_at<=?) OR (phase='defense' AND defense_deadline_at<=?)) ORDER BY id LIMIT 100`).all(now(),now());

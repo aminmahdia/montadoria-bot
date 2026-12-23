@@ -5,6 +5,7 @@ import {
   xpAwardText,
   deductCombatTimeoutXP
 } from "./xp.js";
+import { sendCombatReport } from "./combat_reports.js";
 
 const TURN_SECONDS = 180;
 const INVITE_SECONDS = 15 * 60;
@@ -287,55 +288,79 @@ function actionLabel(action) {
   return "حمله معمولی";
 }
 
-function strike(attackerId, defenderId, weapon, attack, defense) {
-  if (attack.kind !== "attack") {
-    return {
-      damage: 0,
-      text: attack.kind === "pass"
-        ? "حرکتی انجام نشد"
-        : "در حالت دفاعی ماند"
-    };
-  }
 
-  const skill = getTraining(attackerId, weapon.kind);
-  const attackBonus = attack.style === "heavy" ? 7
-    : attack.style === "quick" ? 2 : 0;
+function isDamageResistantRace(userId) {
+ const table = db.prepare(
+  "SELECT 1 FROM sqlite_master WHERE type='table' AND name='observer_races'"
+ ).get();
 
-  const hit = randomInt(1, 21) + weapon.speed + skill + attackBonus;
-  const guardBonus = defense.kind === "defense" ? 10
-    : defense.kind === "dodge" ? 5 : 0;
-  const guard = 10 + randomInt(1, 11) + guardBonus;
+ if (!table) return false;
 
-  if (
-    defense.kind === "dodge" &&
-    randomInt(1, 101) <= 35
-  ) {
-    return { damage: 0, text: "حریف با جاخالی از ضربه گریخت" };
-  }
+ const race = db.prepare(
+  "SELECT race FROM observer_races WHERE telegram_id=?"
+ ).get(String(userId))?.race;
 
-  if (hit <= guard) {
-    return { damage: 0, text: "ضربه مهار شد" };
-  }
-
-  let damage = weapon.damage + randomInt(-3, 6) + skill;
-
-  if (attack.style === "heavy") damage += 6;
-  if (attack.style === "quick") damage -= 4;
-
-  if (defense.kind === "defense") {
-    damage = Math.floor(damage * 0.45);
-  } else if (defense.kind === "dodge") {
-    damage = Math.floor(damage * 0.75);
-  }
-
-  damage = Math.max(2, Math.min(35, damage));
-
-  return {
-    damage,
-    text: `ضربه موفق؛ ${damage} آسیب`
-  };
+ return race === "خون‌آشام" || race === "گرگینه";
 }
 
+function strike(attackerId, defenderId, weapon, attack, defense) {
+ if (attack.kind !== "attack") {
+  return {
+   damage: 0,
+   text: attack.kind === "pass"
+    ? "حرکتی انجام نشد"
+    : "در حالت دفاعی ماند"
+  };
+ }
+
+ const skillValue = getTraining(attackerId, weapon.kind);
+ const attackBonus = attack.style === "heavy" ? 7 :
+  attack.style === "quick" ? 2 : 0;
+
+ const hit =
+  randomInt(1, 21) +
+  weapon.speed +
+  skillValue +
+  attackBonus;
+
+ const guardBonus = defense.kind === "defense" ? 10 :
+  defense.kind === "dodge" ? 5 : 0;
+
+ const guard = 10 + randomInt(1, 11) + guardBonus;
+
+ if (
+  defense.kind === "dodge" &&
+  randomInt(1, 101) <= 35
+ ) {
+  return { damage: 0, text: "حریف با جاخالی از ضربه گریخت" };
+ }
+
+ if (hit <= guard) {
+  return { damage: 0, text: "ضربه مهار شد" };
+ }
+
+ let damage = weapon.damage + randomInt(-3, 6) + skillValue;
+
+ if (attack.style === "heavy") damage += 6;
+ if (attack.style === "quick") damage -= 4;
+
+ if (defense.kind === "defense") {
+  damage = Math.floor(damage * 0.45);
+ } else if (defense.kind === "dodge") {
+  damage = Math.floor(damage * 0.75);
+ }
+
+ damage = Math.max(2, Math.min(35, damage));
+
+ if (isDamageResistantRace(defenderId)) {
+  damage = Math.max(1, Math.floor(damage / 2));
+ }
+
+ return {
+  damage,
+  text: "ضربه موفق؛ " + damage + " آسیب"
+ };
+}
 
 // MONTADORIA_COMBAT_PANEL_V2
 
@@ -471,6 +496,41 @@ function saveDuelNotice(id, message) {
   `).run(String(message || "").slice(-1300), id);
 }
 
+
+async function reportLegacyTerminal(api, duel) {
+ if (
+  !duel ||
+  !["finished", "draw", "cancelled"].includes(String(duel.status))
+ ) {
+  return false;
+ }
+
+ const statusText = {
+  finished: "پایان با برنده",
+  draw: "مساوی",
+  cancelled: "لغو مبارزه"
+ }[duel.status];
+
+ const reportText = [
+  "گزارش مرکزی مبارزه",
+  "شماره پرونده: " + duel.id,
+  "نتیجه: " + statusText,
+  "بازیکن اول: " + playerName(duel.challenger_id),
+  "بازیکن دوم: " + playerName(duel.opponent_id),
+  "سلامتی نهایی: " + duel.hp_a + "/100 — " + duel.hp_b + "/100",
+  "انرژی نهایی: " + duel.energy_a + "/100 — " + duel.energy_b + "/100",
+  duel.winner_id ? "برنده: " + playerName(duel.winner_id) : "",
+  duel.last_round_text ? "شرح آخرین دور:\n" + duel.last_round_text : "",
+  duel.panel_notice || ""
+ ].filter(Boolean).join("\n");
+
+ return sendCombatReport(
+  api,
+  "combat-v1:" + duel.id + ":" + duel.status,
+  reportText
+ );
+}
+
 async function updateCombatPanel(api, id) {
   const duel = db.prepare(`
     SELECT *
@@ -479,6 +539,12 @@ async function updateCombatPanel(api, id) {
   `).get(id);
 
   if (!duel) return;
+
+  if (["finished", "draw", "cancelled"].includes(String(duel.status))) {
+    reportLegacyTerminal(api, duel).catch(error => {
+      console.error("Legacy combat report error:", error);
+    });
+  }
 
   const text = duelText(duel);
   const options = {
