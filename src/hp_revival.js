@@ -85,9 +85,10 @@ export function registerHpRevival(bot) {
           throw new Error("اطلاعات دیتابیس تغییر کرده؛ عملیات لغو شد.");
         }
 
+        const hpRevivalTimestamp = Math.floor(Date.now() / 1000);
         const result = db.prepare(
-          "UPDATE montadoria_character_stats SET hp=100 WHERE hp=0"
-        ).run();
+          "UPDATE montadoria_character_stats SET hp=100,last_hp_regen_at=? WHERE hp=0"
+        ).run(hpRevivalTimestamp);
 
         const remaining = db.prepare(
           "SELECT COUNT(*) AS n FROM montadoria_character_stats WHERE hp=0"

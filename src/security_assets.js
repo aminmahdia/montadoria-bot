@@ -313,11 +313,10 @@ export function wipeUser(id, ownerId, database = db) {
         AND status IN ('pending','active')
     `).run(id, id);
 
-    database.prepare(`
-      UPDATE montadoria_character_stats
-      SET hp=max_hp, energy=max_energy, updated_at=?
-      WHERE telegram_id=?
-    `).run(now(), id);
+    const hpRegenResetAt = now();
+    database.prepare(
+      "UPDATE montadoria_character_stats SET hp=max_hp, energy=max_energy, updated_at=?, last_hp_regen_at=? WHERE telegram_id=?"
+    ).run(hpRegenResetAt, hpRegenResetAt, id);
 
     database.prepare(`
       UPDATE users

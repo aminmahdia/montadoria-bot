@@ -1,11 +1,12 @@
+import { sendCombatReport, flushCombatReports } from "./combat_reports.js";
 import db from "./database.js";
+import { incomingDamageMultiplier } from "./race_rules.js";
 import { randomInt } from "node:crypto";
 import {
   awardCombatVictoryXP,
   xpAwardText,
   deductCombatTimeoutXP
 } from "./xp.js";
-
 const TURN_SECONDS = 180;
 const DEFENSE_SECONDS = 15;
 const MAX_ACTIVE = 100;
@@ -186,6 +187,7 @@ function strike(attacker, defender, attackText, defenseText) {
  if (!defenseText && hit<=guard) return {damage:0,text:"ضربه به هدف نرسید.",cost:actualCost,defenseCost:0};
  let damage=Number(w.damage)+randomInt(-3,6)+trained+(actualStyle==="heavy"?6:actualStyle==="quick"?-4:0);
  damage=Math.max(2,Math.min(35,damage));
+ damage=Math.max(1,Math.floor(damage*incomingDamageMultiplier(defender.user_id)));
  return {damage,text:`ضربه وارد شد؛ ${damage} آسیب.`,cost:actualCost,defenseCost:defenseText?10:0};
 }
 function nextLiving(id, from) {
@@ -240,6 +242,21 @@ function applyAttack(id, attackerId, targetId, attackText, defenseText=null) {
  };
  persistPlayer(attackerId);
  persistPlayer(targetId);
+
+ // HP_REGEN_DEATH_CLOCK_V1
+ const defeatedForRegen=player(id,targetId);
+
+ if(defeatedForRegen&&Number(defeatedForRegen.hp)<=0){
+  const hasRegenClock=db.prepare(
+   "PRAGMA table_info(montadoria_character_stats)"
+  ).all().some(column=>column.name==="last_hp_regen_at");
+
+  if(hasRegenClock){
+   db.prepare(
+    "UPDATE montadoria_character_stats SET last_hp_regen_at=? WHERE telegram_id=? AND hp=0"
+   ).run(now(),String(targetId));
+  }
+ }
 
  return {damage:result.damage,text:result.text,attacker:String(attackerId),target:String(targetId)};
 }
@@ -358,8 +375,11 @@ function startBattle(id,chat) {
      .get(String(p.user_id))
    };
   });
-  if(initialVitals.some(x=>!x.stats||Number(x.stats.hp)<=0))
+  if(initialVitals.some(x=>!x.stats||Number(x.stats.hp)<=0)){
+   db.prepare("UPDATE combat_battles_v2 SET status='cancelled',phase='finished',deadline_at=NULL,defense_deadline_at=NULL,last_notice='میدان به دلیل صفر بودن سلامت یکی از شرکت‌کنندگان لغو شد.' WHERE id=? AND status='pending'")
+    .run(id);
    return {error:"dead"};
+  }
 
   const loadVitals=db.prepare(`
    UPDATE combat_battle_players_v2 SET hp=?,energy=?
@@ -519,6 +539,24 @@ function processTimeout(id) {
  })();
 }
 async function awardWinner(api,id,ended) {
+ const battleInfo=db.prepare(
+  "SELECT chat_id FROM combat_battles_v2 WHERE id=?"
+ ).get(id);
+ const participants=db.prepare(
+  "SELECT user_id FROM combat_battle_players_v2 WHERE battle_id=?"
+ ).all(id);
+
+ if(ended?.draw){
+  await sendCombatReport(
+   api,
+   `combat-v2:${id}:draw`,
+   `🤝 گزارش نتیجه مساوی مبارزه مونتادوریا
+شماره میدان: ${id}
+شرکت‌کنندگان: ${participants.map(p=>name(p.user_id)).join("، ")}
+گروه محل مبارزه: ${battleInfo?.chat_id || "نامشخص"}`
+  );
+ }
+
  if(ended?.winner){
   const winners=ended.winners?.length?ended.winners:[player(id,ended.winner)].filter(Boolean);
   const winnerIds=new Set(winners.map(p=>String(p.user_id)));
@@ -531,6 +569,17 @@ async function awardWinner(api,id,ended) {
     const t=xpAwardText(r);if(t)texts.push(`${name(winner.user_id)}: ${t.trim()}`);
    }
   }
+
+  await sendCombatReport(
+   api,
+   `combat-v2:${id}:result`,
+   `🏆 گزارش پیروزی مبارزه مونتادوریا
+شماره میدان: ${id}
+برندگان: ${winners.map(p=>name(p.user_id)).join("، ")}
+شرکت‌کنندگان: ${participants.map(p=>name(p.user_id)).join("، ")}
+گروه محل مبارزه: ${battleInfo?.chat_id || "نامشخص"}`
+  );
+
   notice(id,`🏆 برنده میدان: ${winners.map(p=>name(p.user_id)).join("، ")}${texts.length?"\n"+texts.join("\n"):""}`);
  }
  await panel(api,id);
@@ -642,20 +691,71 @@ export function registerCombatV2(bot) {
   if(r.done){await awardWinner(ctx.api,id,r.ended);return;}
   await panel(ctx.api,id);
  });
- bot.callbackQuery(/^cb2_s:(\d+)$/u,async ctx=>{
-  const id=Number(ctx.match[1]),uid=String(ctx.from.id),b=battle(id,ctx.callbackQuery.message?.chat?.id);
-  if(!b||b.status!=="active"||!player(id,uid))return ctx.answerCallbackQuery({text:"میدان معتبر نیست.",show_alert:true});
-  db.prepare("UPDATE combat_battle_players_v2 SET hp=0,active=0 WHERE battle_id=? AND user_id=?").run(id,uid);
-  db.prepare(`
-   INSERT INTO montadoria_character_stats(telegram_id,hp,updated_at)
-   VALUES(?,0,?)
-   ON CONFLICT(telegram_id) DO UPDATE SET hp=0,updated_at=excluded.updated_at
-  `).run(uid,now());
-  const ended=checkEnd(id);
-  notice(id,`${name(uid)} تسلیم شد و از میدان خارج شد. دارایی‌های او قابل تصاحب نیست.`);
-  if(ended)await awardWinner(ctx.api,id,ended);else await panel(ctx.api,id);
-  await ctx.answerCallbackQuery({text:"تسلیم ثبت شد."});
- });
+  bot.callbackQuery(/^cb2_s:(\d+)$/u,async ctx=>{
+   const id=Number(ctx.match[1]);
+   const uid=String(ctx.from.id);
+   const chatId=String(ctx.callbackQuery.message?.chat?.id||"");
+   const b=battle(id,chatId);
+
+   if(!b||b.status!=="active")
+    return ctx.answerCallbackQuery({
+     text:"میدان معتبر نیست.",
+     show_alert:true
+    });
+
+   const surrender=db.transaction(()=>{
+    const current=player(id,uid);
+
+    if(!current)return {error:"not_player"};
+
+    if(Number(current.active)!==1||Number(current.hp)<=0)
+     return {error:"inactive"};
+
+    const changed=db.prepare(
+     "UPDATE combat_battle_players_v2 SET active=0 WHERE battle_id=? AND user_id=? AND active=1 AND hp>0"
+    ).run(id,uid);
+
+    if(changed.changes!==1)return {error:"inactive"};
+
+    db.prepare(
+     "INSERT INTO montadoria_character_stats(telegram_id,hp,energy,updated_at) VALUES(?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET hp=excluded.hp,energy=excluded.energy,updated_at=excluded.updated_at"
+    ).run(
+     uid,
+     Number(current.hp),
+     Number(current.energy),
+     now()
+    );
+
+    return {hp:Number(current.hp)};
+   });
+
+   const result=surrender();
+
+   if(result.error){
+    return ctx.answerCallbackQuery({
+     text:result.error==="not_player"
+      ?"تو بازیکن این مبارزه نیستی."
+      :"قبلاً از میدان خارج شده‌ای یا سلامتت صفر است.",
+     show_alert:true
+    });
+   }
+
+   const ended=checkEnd(id);
+
+   notice(
+    id,
+    name(uid)+" تسلیم شد و با "+result.hp+
+    " واحد سلامت باقی‌مانده از میدان خارج شد. دارایی‌های او قابل تصاحب نیست."
+   );
+
+   if(ended)await awardWinner(ctx.api,id,ended);
+   else await panel(ctx.api,id);
+
+   await ctx.answerCallbackQuery({
+    text:"تسلیم ثبت شد؛ سلامت باقی‌مانده حفظ شد."
+   });
+  });
+
  bot.callbackQuery(/^cb2_eq:(\d+)$/u,async ctx=>{
   const id=Number(ctx.match[1]),uid=String(ctx.from.id),b=battle(id,ctx.callbackQuery.message?.chat?.id);
   if(!b||b.status!=="active"||b.mode!=="duel"||!player(id,uid))return ctx.answerCallbackQuery({text:"پایان توافقی فقط در دوئل دونفره در دسترس است.",show_alert:true});
@@ -673,6 +773,10 @@ export function registerCombatV2(bot) {
    if(action!=="ec"&&uid===requester)return ctx.answerCallbackQuery({text:"برای پاسخ باید بازیکن دیگری باشی.",show_alert:true});
    if(action==="ea"){
     db.prepare("UPDATE combat_battles_v2 SET status='draw',phase='finished',deadline_at=NULL,defense_deadline_at=NULL,end_request_by=NULL,last_notice='پایان توافقی با موافقت بازیکنان ثبت شد.' WHERE id=?").run(id);
+    const battleInfo=db.prepare("SELECT chat_id FROM combat_battles_v2 WHERE id=?").get(id);
+    const participants=db.prepare("SELECT user_id FROM combat_battle_players_v2 WHERE battle_id=?").all(id);
+    await sendCombatReport(ctx.api,`combat-v2:${id}:mutual-end`,
+     `🤝 پایان توافقی مبارزه مونتادوریا\nشماره میدان: ${id}\nشرکت‌کنندگان: ${participants.map(p=>name(p.user_id)).join("، ")}\nگروه محل مبارزه: ${battleInfo?.chat_id || "نامشخص"}`);
    }else{
     db.prepare("UPDATE combat_battles_v2 SET end_request_by=NULL,last_notice=? WHERE id=?")
      .run(action==="er"?`${name(uid)} درخواست پایان را رد کرد.`:"درخواست پایان لغو شد.",id);
@@ -715,13 +819,19 @@ export function registerCombatV2(bot) {
 رول باید معنادار باشد؛ قدرت‌های نژادی در مبارزه مجاز نیستند.`);
  });
  const timer=setInterval(async()=>{
+  flushCombatReports(bot.api,20).catch(e=>console.error("Central combat report retry error:",e));
   db.prepare("UPDATE combat_battles_v2 SET status='expired',phase='finished' WHERE mode='duel' AND status='pending' AND created_at<=?").run(now()-15*60);
   const due=db.prepare(`SELECT id FROM combat_battles_v2 WHERE status='active' AND
   ((phase='attack' AND deadline_at<=?) OR (phase='defense' AND defense_deadline_at<=?)) ORDER BY id LIMIT 100`).all(now(),now());
   for(const row of due){
    try{
     const r=processTimeout(row.id);
-    if(r?.cancelled)notice(row.id,`مبارزه لغو شد. ${r.penalties.map(x=>`${name(x.id)}: ${x.result?.lostXP||0} XP`).join("\n")}`);
+    if(r?.cancelled){
+     notice(row.id,`مبارزه لغو شد. ${r.penalties.map(x=>`${name(x.id)}: ${x.result?.lostXP||0} XP`).join("\n")}`);
+     const battleInfo=db.prepare("SELECT chat_id FROM combat_battles_v2 WHERE id=?").get(row.id);
+     await sendCombatReport(bot.api,`combat-v2:${row.id}:timeout-cancel`,
+      `⛓️ لغو مبارزه مونتادوریا\nشماره میدان: ${row.id}\nعلت: ازدست‌رفتن دو نوبت اصلی\nکسر XP: ${r.penalties.map(x=>`${name(x.id)}: ${x.result?.lostXP||0} XP`).join("، ")}\nگروه محل مبارزه: ${battleInfo?.chat_id || "نامشخص"}`);
+    }
     if(r?.ended)await awardWinner(bot.api,row.id,r.ended);else await panel(bot.api,row.id);
    }catch(e){console.error("Combat V2 timeout error:",e);}
   }

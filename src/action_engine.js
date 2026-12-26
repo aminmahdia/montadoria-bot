@@ -109,8 +109,8 @@ function applyWorldEffect(userId, type, value) {
  if(type==="revive"){
   if(Number(stats.hp)>0)return {error:"not_dead"};
   const hp=Math.min(Number(stats.max_hp),amount);
-  db.prepare("UPDATE montadoria_character_stats SET hp=?,updated_at=? WHERE telegram_id=?")
-   .run(hp,updatedAt,String(userId));
+  db.prepare("UPDATE montadoria_character_stats SET hp=?,updated_at=?,last_hp_regen_at=? WHERE telegram_id=?")
+    .run(hp,updatedAt,updatedAt,String(userId));
   return {message:`شخصیت احیا شد؛ سلامتی فعلی ${hp} است.`,hp,energy:Number(stats.energy)};
  }
 
