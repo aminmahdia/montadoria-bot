@@ -9,6 +9,7 @@ import { registerCombat } from "./src/combat.js";
 import { registerCombatV2 } from "./src/combat_v2.js";
 import { registerCombatWeapons } from "./src/combat_weapons.js";
 import { registerActionEngine } from "./src/action_engine.js";
+import { registerGroupAssistant } from "./src/group_assistant.js";
 import { registerHealthRegeneration } from "./src/health_regeneration.js";
 import { registerRegistrations } from "./src/registrations.js"
 import { registerSecuritySweep } from "./src/security_sweep.js";
@@ -42,6 +43,7 @@ registerCombat(bot);
 registerCombatWeapons(bot);
 registerCommands(bot)
 registerActionEngine(bot)
+registerGroupAssistant(bot);
 registerObserver(bot)
 registerHealthRegeneration()
 registerRegistrations(bot)
