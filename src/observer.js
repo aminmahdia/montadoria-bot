@@ -777,6 +777,177 @@ function clearNeedWarnings(telegramId, needType) {
 }
 
 export function registerObserver(bot) {
+
+  // MONTADORIA_DAILY_RP_REVIEW_V1
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS observer_daily_rp_reviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      telegram_id TEXT NOT NULL,
+      source_chat_id TEXT NOT NULL,
+      source_message_id INTEGER NOT NULL,
+      source_text TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      reviewed_by TEXT,
+      reviewed_at INTEGER,
+      created_at INTEGER NOT NULL,
+      UNIQUE(source_chat_id, source_message_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_observer_daily_rp_status
+    ON observer_daily_rp_reviews (status, created_at);
+  `);
+
+  // بازیابی درخواست‌های نیمه‌کاره پس از راه‌اندازی مجدد ربات
+  db.prepare(`
+    UPDATE observer_daily_rp_reviews
+    SET status = 'pending', reviewed_by = NULL, reviewed_at = NULL
+    WHERE status = 'processing'
+  `).run();
+
+  // بررسی درخواست‌ها فقط توسط مالک یا مدیر ربات
+  bot.on("callback_query:data", async (ctx, next) => {
+    const data = String(ctx.callbackQuery?.data || "");
+    const match = data.match(/^daily_rp:(approve|reject):(\d+)$/);
+
+    if (!match) return next();
+
+    if (
+      !OBSERVER_GROUP_ID ||
+      String(ctx.callbackQuery?.message?.chat?.id ?? "") !==
+        String(OBSERVER_GROUP_ID)
+    ) {
+      return ctx.answerCallbackQuery({
+        text: "درخواست نامعتبر است.",
+        show_alert: true
+      });
+    }
+
+    const action = match[1];
+    const reviewId = Number(match[2]);
+
+    const reviewer = db.prepare(
+      "SELECT role FROM users WHERE telegram_id = ?"
+    ).get(String(ctx.from.id));
+
+    const authorized =
+      String(ctx.from.id) === String(OWNER_ID) ||
+      reviewer?.role === "owner" ||
+      reviewer?.role === "moderator";
+
+    if (!authorized) {
+      return ctx.answerCallbackQuery({
+        text: "اجازه بررسی این درخواست را نداری.",
+        show_alert: true
+      });
+    }
+
+    const request = db.prepare(
+      "SELECT * FROM observer_daily_rp_reviews WHERE id = ?"
+    ).get(reviewId);
+
+    if (!request || request.status !== "pending") {
+      return ctx.answerCallbackQuery({
+        text: "این درخواست قبلاً بررسی شده یا وجود ندارد.",
+        show_alert: true
+      });
+    }
+
+    if (action === "reject") {
+      const result = db.prepare(`
+        UPDATE observer_daily_rp_reviews
+        SET status = 'rejected', reviewed_by = ?, reviewed_at = ?
+        WHERE id = ? AND status = 'pending'
+      `).run(String(ctx.from.id), now(), reviewId);
+
+      if (result.changes !== 1) {
+        return ctx.answerCallbackQuery({
+          text: "این درخواست قبلاً بررسی شده است.",
+          show_alert: true
+        });
+      }
+
+      await ctx.answerCallbackQuery({ text: "درخواست رد شد." });
+
+      try {
+        await ctx.editMessageReplyMarkup({ inline_keyboard: [] });
+      } catch {}
+
+      return ctx.reply("درخواست فعالیت روزمره رد شد.");
+    }
+
+    // ابتدا درخواست را قفل می‌کنیم تا دو مدیر هم‌زمان آن را تأیید نکنند.
+    const claimed = db.prepare(`
+      UPDATE observer_daily_rp_reviews
+      SET status = 'processing', reviewed_by = ?, reviewed_at = ?
+      WHERE id = ? AND status = 'pending'
+    `).run(String(ctx.from.id), now(), reviewId);
+
+    if (claimed.changes !== 1) {
+      return ctx.answerCallbackQuery({
+        text: "این درخواست قبلاً بررسی شده است.",
+        show_alert: true
+      });
+    }
+
+    const eventKey = `daily_rp_review:${reviewId}`;
+    const alreadyAwarded = db.prepare(
+      "SELECT 1 FROM montadoria_xp_awards WHERE event_key = ? LIMIT 1"
+    ).get(eventKey);
+
+    let reward = alreadyAwarded
+      ? { gainedXP: 0, reason: "already_awarded" }
+      : null;
+
+    if (!alreadyAwarded) {
+      try {
+        reward = awardActivityXP(
+          request.telegram_id,
+          "daily_rp",
+          eventKey
+        );
+      } catch (error) {
+        console.error(
+          "Daily RP XP award failed:",
+          error?.message || error
+        );
+      }
+    }
+
+    if (!reward) {
+      db.prepare(`
+        UPDATE observer_daily_rp_reviews
+        SET status = 'pending', reviewed_by = NULL, reviewed_at = NULL
+        WHERE id = ? AND status = 'processing'
+      `).run(reviewId);
+
+      return ctx.answerCallbackQuery({
+        text: "ثبت XP ناموفق بود. درخواست در صف بررسی باقی ماند.",
+        show_alert: true
+      });
+    }
+
+    db.prepare(`
+      UPDATE observer_daily_rp_reviews
+      SET status = 'approved'
+      WHERE id = ? AND status = 'processing'
+    `).run(reviewId);
+
+    await ctx.answerCallbackQuery({ text: "درخواست تأیید شد." });
+
+    try {
+      await ctx.editMessageReplyMarkup({ inline_keyboard: [] });
+    } catch {}
+
+    const rewardText = alreadyAwarded
+      ? "پاداش این درخواست قبلاً ثبت شده و دوباره پرداخت نشد."
+      : reward?.gainedXP
+        ? `پاداش: +${reward.gainedXP} XP`
+        : "درخواست تأیید شد، اما به دلیل محدودیت فاصله یا سقف روزانه XP جدیدی تعلق نگرفت.";
+
+    return ctx.reply(
+      `درخواست فعالیت روزمره تأیید شد.\n${rewardText}`
+    );
+  });
   // MONTADORIA_REJOIN_AFTER_UNMARKED_LEAVE_V1
 
   db.exec(`
@@ -2319,6 +2490,135 @@ if (
           await report(ctx,
             `🏋️ ثبت تمرین معتبر | کاربر: ${user.id} | پاداش: ${reward.gainedXP} XP | گروه: ${ctx.chat.id}`
           );
+        }
+      }
+    }
+
+    // MONTADORIA_DAILY_RP_REVIEW_V1
+    const DAILY_RP_TAGS = new Set([
+      "#پزشکی",
+      "#خرید",
+      "#فروش",
+      "#انتقال",
+      "#خرید_ملک",
+      "#فروش_ملک",
+      "#خرید_خودرو",
+      "#فروش_خودرو",
+      "#انتقال_مالکیت",
+      "#شروع_کار",
+      "#پایان_کار",
+      "#ماموریت",
+      "#استخدام",
+      "#اخراج",
+      "#ارتقا",
+      "#تعطیلی",
+      "#بازگشایی"
+    ]);
+
+    const dailyTag = text.split(/\r?\n/)
+      .map(line => line.trim().split(/\s+/)[0])
+      .find(tag => DAILY_RP_TAGS.has(tag));
+
+    if (validation.ok && dailyTag) {
+      const rpLines = text.split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(line =>
+          /^-[^-].*-$/.test(line) ||
+          /^\*[^*].*\*$/.test(line)
+        );
+
+      const rpBodyLength = rpLines
+        .map(line => line.slice(1, -1).trim())
+        .join(" ")
+        .length;
+
+      // پیام بدون اکشن یا دیالوگ معنادار وارد صف بررسی نمی‌شود.
+      if (rpBodyLength >= 20) {
+        if (!OBSERVER_GROUP_ID) {
+          console.warn(
+            "Daily RP review skipped: OBSERVER_GROUP_ID is not configured."
+          );
+        } else {
+          const sourceChatId = String(ctx.chat.id);
+          const sourceMessageId = Number(ctx.msg.message_id);
+
+          const inserted = db.prepare(`
+            INSERT OR IGNORE INTO observer_daily_rp_reviews
+              (
+                telegram_id,
+                source_chat_id,
+                source_message_id,
+                source_text,
+                created_at
+              )
+            VALUES (?, ?, ?, ?, ?)
+          `).run(
+            String(user.id),
+            sourceChatId,
+            sourceMessageId,
+            text.slice(0, 3000),
+            now()
+          );
+
+          if (inserted.changes === 1) {
+            const reviewId = Number(inserted.lastInsertRowid);
+            const userName = escapeHtml(
+              [user.first_name, user.last_name].filter(Boolean).join(" ") ||
+              "کاربر"
+            );
+            const username = user.username
+              ? "@" + escapeHtml(user.username)
+              : "ندارد";
+
+            const sourceUrl = reportSourceMessageUrl(ctx);
+            const sourceLink = sourceUrl
+              ? `\n<a href="${escapeHtml(sourceUrl)}">مشاهده پیام اصلی</a>`
+              : "";
+
+            const reviewText =
+              `📋 <b>درخواست بررسی فعالیت روزمره</b>\n\n` +
+              `شناسه درخواست: <code>${reviewId}</code>\n` +
+              `کاربر: <a href="tg://user?id=${user.id}">${userName}</a>\n` +
+              `یوزرنیم: ${username}\n` +
+              `هشتگ: ${escapeHtml(dailyTag)}\n` +
+              `گروه: ${escapeHtml(ctx.chat.title || "بدون نام")}\n` +
+              `شناسه گروه: <code>${sourceChatId}</code>\n\n` +
+              `<b>متن فعالیت:</b>\n${escapeHtml(text.slice(0, 3000))}` +
+              sourceLink;
+
+            try {
+              await ctx.api.sendMessage(
+                OBSERVER_GROUP_ID,
+                reviewText,
+                {
+                  parse_mode: "HTML",
+                  reply_markup: {
+                    inline_keyboard: [[
+                      {
+                        text: "تأیید و ثبت XP",
+                        callback_data: `daily_rp:approve:${reviewId}`
+                      },
+                      {
+                        text: "رد درخواست",
+                        callback_data: `daily_rp:reject:${reviewId}`
+                      }
+                    ]]
+                  }
+                }
+              );
+            } catch (error) {
+              db.prepare(`
+                UPDATE observer_daily_rp_reviews
+                SET status = 'report_failed'
+                WHERE id = ? AND status = 'pending'
+              `).run(reviewId);
+
+              console.error(
+                "Daily RP review report failed:",
+                error.message
+              );
+            }
+          }
         }
       }
     }

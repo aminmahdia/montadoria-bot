@@ -5,7 +5,8 @@ const DAY_SECONDS = 24 * 60 * 60;
 const DAILY_CAPS = Object.freeze({
   economy: 12,
   training: 24,
-  combat: 60
+  combat: 60,
+  daily_rp: 15
 });
 
 const ACTIVITY_RULES = Object.freeze({
@@ -15,7 +16,8 @@ const ACTIVITY_RULES = Object.freeze({
   asset_sale: { xp: 3, category: "economy", cooldownSeconds: DAY_SECONDS },
   training: { xp: 8, category: "training", cooldownSeconds: 6 * 60 * 60 },
   training_hard: { xp: 18, category: "training", cooldownSeconds: 12 * 60 * 60 },
-  mission: { xp: 15, category: "training", cooldownSeconds: DAY_SECONDS }
+  mission: { xp: 15, category: "training", cooldownSeconds: DAY_SECONDS },
+  daily_rp: { xp: 3, category: "daily_rp", cooldownSeconds: 30 * 60 }
 });
 
 db.exec(`
