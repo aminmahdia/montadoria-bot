@@ -910,7 +910,7 @@ export function registerObserver(bot) {
     if (!Number.isSafeInteger(telegramId) || telegramId <= 0 ||
         !characterCode || !characterName) {
       return ctx.reply(
-        "روش استفاده:\n/rpidentity شناسه_تلگرام کد_شخصیت نام_شخصیت"
+        "روش استفاده:\n/rpidentity @username کد_شخصیت نام_شخصیت"
       );
     }
 
@@ -955,7 +955,7 @@ export function registerObserver(bot) {
 
     if (!Number.isSafeInteger(targetId) || targetId <= 0 || !fileId) {
       return ctx.reply(
-        "روش استفاده:\nابتدا به پیام عکس کارت پاسخ بده و بنویس:\n/rpidentityphoto شناسه_تلگرام"
+        "روش استفاده:\nابتدا به پیام عکس کارت پاسخ بده و بنویس:\n/rpidentityphoto @username"
       );
     }
 
@@ -987,7 +987,7 @@ export function registerObserver(bot) {
     const telegramId = Number((ctx.match || "").trim());
 
     if (!Number.isSafeInteger(telegramId) || telegramId <= 0) {
-      return ctx.reply("روش استفاده: /rpidentityapprove شناسه_تلگرام");
+      return ctx.reply("روش استفاده: /rpidentityapprove @username");
     }
 
     const result = db.prepare(`
@@ -1659,7 +1659,7 @@ export function registerObserver(bot) {
     const targetId = Number((ctx.match || "").trim());
 
     if (!Number.isSafeInteger(targetId) || targetId <= 0) {
-      return ctx.reply("روش استفاده: /rpunmute شناسه_تلگرام");
+      return ctx.reply("روش استفاده: /rpunmute @username");
     }
 
     const groups = db.prepare(`
@@ -1770,7 +1770,7 @@ export function registerObserver(bot) {
     const targetId = Number((ctx.match || "").trim());
 
     if (!Number.isSafeInteger(targetId) || targetId <= 0) {
-      return ctx.reply("روش استفاده: /rpclear شناسه_تلگرام");
+      return ctx.reply("روش استفاده: /rpclear @username");
     }
 
     const result = db.prepare(`
@@ -1804,7 +1804,7 @@ export function registerObserver(bot) {
     const targetId = Number((ctx.match || "").trim());
 
     if (!Number.isSafeInteger(targetId) || targetId <= 0) {
-      return ctx.reply("روش استفاده: /rpwarnings شناسه_تلگرام");
+      return ctx.reply("روش استفاده: /rpwarnings @username");
     }
 
     const rows = db.prepare(`

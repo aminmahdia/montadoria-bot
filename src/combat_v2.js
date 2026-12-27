@@ -685,7 +685,7 @@ export function registerCombatV2(bot) {
   if(r.error==="not_defender")return ctx.reply("در حال حاضر تو مدافع این حمله نیستی.");
   if(r.error==="defense_timeout")return ctx.reply("مهلت دفاع این حمله تمام شده است؛ نوبت حمله‌ات محفوظ است.");
   if(r.error==="timeout")return ctx.reply("مهلت ۳ دقیقه‌ای نوبت تمام شده است.");
-  if(r.error==="target"||r.error==="target_after_defense")return ctx.reply("هدف معتبر نیست. در مبارزه چندنفره، شناسه تلگرامی هدف را ابتدای متن بنویس.");
+  if(r.error==="target"||r.error==="target_after_defense")return ctx.reply("هدف معتبر نیست. در مبارزه چندنفره، @username هدف را ابتدای متن بنویس.");
   if(r.error==="not_player")return ctx.reply("تو شرکت‌کننده فعال این میدان نیستی.");
   if(r.error)return ctx.reply("این حرکت در وضعیت فعلی قابل ثبت نیست.");
   if(r.done){await awardWinner(ctx.api,id,r.ended);return;}
@@ -808,7 +808,7 @@ export function registerCombatV2(bot) {
 #حرکت شماره متن حرکت
 استراحت و بازیابی ۲۰ انرژی:
 #استراحت شماره
-در میدان چندنفره برای تعیین هدف، شناسه تلگرامی هدف را ابتدای متن بنویس.
+در میدان چندنفره برای تعیین هدف، @username هدف را ابتدای متن بنویس.
 
 برای دفاع و ضدحمله در یک پیام:
 دفاع: توضیح دفاع | حمله: توضیح حمله

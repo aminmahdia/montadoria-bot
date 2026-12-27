@@ -47,7 +47,8 @@ const TEXT_COMMANDS = [
   "#لغو_پاکسازی_امنیتی",
   "#گزارش_پاکسازی_امنیتی",
   "#معاف_از_غذا_و_خواب",
-  "#لغو_معافیت_غذا_و_خواب"
+  "#لغو_معافیت_غذا_و_خواب",
+  "#آزمون_کاربر_امنیتی"
 ];
 
 const PIPE_COMMANDS = [
@@ -57,7 +58,11 @@ const PIPE_COMMANDS = [
   /^حذف همه مهارت‌ها$/u,
   /^(?:تأیید|تایید) نام$/u,
   /^حذف نام مجاز$/u,
-  /^همگام(?:‌|\s)?سازی\s*(?:لول|level)(?:\s*(?:و|&)\s*(?:xp|تجربه))?$/iu
+  /^همگام(?:‌|\s)?سازی\s*(?:لول|level)(?:\s*(?:و|&)\s*(?:xp|تجربه))?$/iu,
+  /^افزودن\s+م[اأ]مور\s+ثبت$/u,
+  /^حذف\s+م[اأ]مور\s+ثبت$/u,
+  /^اعطای مجوز$/u,
+  /^لغو مجوز$/u
 ];
 
 const ASSET_TRANSFERS = new Set([
@@ -219,10 +224,12 @@ function rewriteSlashCommand(text, ctx, database) {
 }
 
 function rewriteTextCommand(text, ctx, database) {
-  for (const prefix of TEXT_COMMANDS) {
-    if (text !== prefix && !text.startsWith(prefix + " ")) {
-      continue;
-    }
+  for (const basePrefix of TEXT_COMMANDS) {
+    const prefix = [basePrefix, "/" + basePrefix].find(candidate =>
+      text === candidate || text.startsWith(candidate + " ")
+    );
+
+    if (!prefix) continue;
 
     return rewriteFirstArgument(text, ctx, database, prefix);
   }

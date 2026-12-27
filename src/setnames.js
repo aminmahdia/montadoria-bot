@@ -527,8 +527,8 @@ async function managePositionDismissers(ctx, action, rawArgs = "") {
   const value = String(rawArgs).trim();
   if (!/^\d{5,20}$/.test(value)) {
     await ctx.reply(
-      "❌ شناسه عددی تلگرام را وارد کن.\n" +
-      "نمونه: افزودن عزل‌کننده 123456789"
+      "❌ یوزرنیم تلگرام را با @ وارد کن.\n" +
+      "نمونه: افزودن عزل‌کننده @username"
     );
     return;
   }

@@ -496,21 +496,21 @@ async function showOwnerPanel(ctx) {
       "از پنل شیشه‌ای کاربران برای مدیریت سریع استفاده کن.",
       "",
       "دستورات مستقیم:",
-      "/user ID",
-      "/setrole ID ROLE",
-      "/setjob ID JOB",
-      "/setmoney ID AMOUNT",
-      "/setinfmoney ID",
-      "/removeinfmoney ID",
-      "/setbank ID AMOUNT",
-      "/setxp ID AMOUNT",
-      "/setlevel ID LEVEL",
-      "/removexp ID AMOUNT",
-      "/removelevel ID AMOUNT",
-      "/synclevel ID",
+      "/user @username",
+      "/setrole @username ROLE",
+      "/setjob @username JOB",
+      "/setmoney @username AMOUNT",
+      "/setinfmoney @username",
+      "/removeinfmoney @username",
+      "/setbank @username AMOUNT",
+      "/setxp @username AMOUNT",
+      "/setlevel @username LEVEL",
+      "/removexp @username AMOUNT",
+      "/removelevel @username AMOUNT",
+      "/synclevel @username",
       "",
       "مدیریت مالکیت:",
-      "/transferowner ID",
+      "/transferowner @username",
       "/confirmtransfer",
       "",
       "سیستم:",
@@ -2805,7 +2805,7 @@ export function registerCommands(bot) {
     const id = parts[1] || "";
 
     if (parts.length !== 2 || !/^\d{1,20}$/.test(id)) {
-      return ctx.reply("فرمت صحیح:\nافزودن مامور ثبت | شناسه عددی تلگرام");
+      return ctx.reply("فرمت صحیح:\nافزودن مامور ثبت | @username");
     }
 
     if (String(OWNER_ID) === id) {
@@ -2832,7 +2832,7 @@ export function registerCommands(bot) {
     const id = parts[1] || "";
 
     if (parts.length !== 2 || !/^\d{1,20}$/.test(id)) {
-      return ctx.reply("فرمت صحیح:\nحذف مامور ثبت | شناسه عددی تلگرام");
+      return ctx.reply("فرمت صحیح:\nحذف مامور ثبت | @username");
     }
 
     const result = db.prepare(
@@ -3252,7 +3252,7 @@ bot.hears(/^انتقال کسب[‌ ]وکار\s*\|/i, async (ctx) => {
 
   if (a.length < 3 || !a[1] || !/^\d+$/.test(a[2])) {
     return ctx.reply(
-      "فرمت صحیح:\nانتقال کسب‌وکار | نام کسب‌وکار | آیدی عددی گیرنده"
+      "فرمت صحیح:\nانتقال کسب‌وکار | نام کسب‌وکار | @username گیرنده"
     );
   }
 
@@ -3585,7 +3585,7 @@ bot.hears(/^فروش خودرو\s*\|/i, async (ctx) => {
 bot.hears(/^انتقال خودرو\s*\|/i, async (ctx) => {
   const a = carParts(ctx);
   if (a.length < 3 || !a[1] || !/^\d+$/.test(a[2])) {
-    return ctx.reply("فرمت صحیح:\nانتقال خودرو | نام خودرو | آیدی عددی گیرنده");
+    return ctx.reply("فرمت صحیح:\nانتقال خودرو | نام خودرو | @username گیرنده");
   }
   const senderId = String(ctx.from.id);
   const recipientId = String(a[2]);
@@ -3745,7 +3745,7 @@ bot.hears(/^انتقال ملک\s*\|/i, async ctx => {
   const a = ctx.message.text.split("|").map(x => x.trim());
 
   if (a.length < 3 || !a[1] || !/^\d+$/.test(a[2])) {
-    return ctx.reply("فرمت دستور:\nانتقال ملک | نام ملک | آیدی عددی گیرنده");
+    return ctx.reply("فرمت دستور:\nانتقال ملک | نام ملک | @username گیرنده");
   }
 
   const propertyName = a[1];
