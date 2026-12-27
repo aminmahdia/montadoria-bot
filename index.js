@@ -1,4 +1,5 @@
 import { Bot, API_CONSTANTS } from "grammy"
+import { registerUserTargetAliases } from "./src/user_target_alias.js"
 import { registerRpEntryGate } from "./src/rp_entry_gate.js";
 import { registerCommands } from "./src/commands.js"
 import { registerSetNames } from "./src/setnames.js"
@@ -26,6 +27,8 @@ if (!token) {
 }
 
 const bot = new Bot(token)
+
+registerUserTargetAliases(bot)
 
 registerRpEntryGate(bot);
 registerSecurityBan(bot);
