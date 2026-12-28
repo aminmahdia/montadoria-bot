@@ -9,6 +9,13 @@ const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const clean = v => String(v ?? "").normalize("NFKC").replace(/\s+/g," ").trim();
 const nameOf = u => [u?.first_name,u?.last_name].filter(Boolean).join(" ").trim() || "نامشخص";
 const owner = ctx => Number(ctx.from?.id) === OWNER_ID && OWNER_ID > 0;
+const speakerManager = ctx => {
+ if (!ctx.from?.id) return false;
+ const role = db.prepare(
+  "SELECT role FROM users WHERE telegram_id = ?"
+ ).get(String(ctx.from.id))?.role;
+ return ["owner", "moderator", "admin"].includes(String(role || "").toLowerCase());
+};
 
 // MONTADORIA_MANDATORY_MEMBERSHIP_V1
 
@@ -193,6 +200,7 @@ export function registerMandatoryMembership(bot) {
 
   if(!["group","supergroup"].includes(ctx.chat?.type)||!ctx.from||ctx.from.is_bot) return next();
   if(owner(ctx)||!protectedGroup(ctx.chat.id)||exemptGroup(ctx.chat.id)) return next();
+   if(/^(?:بگووو(?:\s|$)|#ثبت_گروه_سخنگو$)/u.test(String(m.text || "")) && speakerManager(ctx)) return next();
 
   let item=cache.get(ctx.from.id),r;
   if(item&&Date.now()-item.at<15_000) r=item.result;

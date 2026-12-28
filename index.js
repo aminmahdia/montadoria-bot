@@ -11,6 +11,7 @@ import { registerCombatV2 } from "./src/combat_v2.js";
 import { registerCombatWeapons } from "./src/combat_weapons.js";
 import { registerActionEngine } from "./src/action_engine.js";
 import { registerGroupAssistant } from "./src/group_assistant.js";
+import { registerGroupSpeaker } from "./src/group_speaker.js";
 import { registerHealthRegeneration } from "./src/health_regeneration.js";
 import { registerRegistrations } from "./src/registrations.js"
 import { registerSecuritySweep } from "./src/security_sweep.js";
@@ -40,6 +41,7 @@ registerSecuritySweep(bot);
 
 registerSetNames(bot)
 registerMandatoryMembership(bot)
+registerGroupSpeaker(bot);
 registerTraining(bot);
 registerCombatV2(bot);
 registerCombat(bot);
@@ -58,7 +60,7 @@ bot.catch((err) => {
 console.log("MONTADORIA bot is starting...")
 
 bot.start({
-  allowed_updates: [...new Set([...API_CONSTANTS.DEFAULT_UPDATE_TYPES, "chat_member", "chat_join_request"])],
+  allowed_updates: [...new Set([...API_CONSTANTS.DEFAULT_UPDATE_TYPES, "chat_member", "chat_join_request", "my_chat_member"])],
   onStart: (botInfo) => {
     console.log(`Bot started as @${botInfo.username}`)
   },

@@ -1,4 +1,5 @@
 import db from "./database.js";
+import { courtText } from "./language.js";
 
 const OWNER_ID = String(process.env.OWNER_ID || "");
 
@@ -164,25 +165,7 @@ function findAnswer(message) {
 }
 
 function helpText() {
-  return [
-    "راهنمای دستیار اطلاعاتی مونتادوریا",
-    "",
-    "#دستیار_روشن",
-    "#دستیار_خاموش",
-    "#دستیار_وضعیت",
-    "#دستیار_راهنما",
-    "",
-    "مدیریت بانک اطلاعاتی (فقط مالک و مدیران ربات):",
-    "#دستیار_افزودن پرسش | پاسخ | کلیدواژه‌ها",
-    "#دستیار_ویرایش شناسه | پرسش | پاسخ | کلیدواژه‌ها",
-    "#دستیار_حذف شناسه",
-    "#دستیار_غیرفعال شناسه",
-    "#دستیار_فعال شناسه",
-    "#دستیار_فهرست",
-    "",
-    "نمونه افزودن:",
-    "#دستیار_افزودن پایتخت مونتادوریا کجاست؟ | پایتخت مونتادوریا ... | پایتخت، شهر، پایتخت کشور"
-  ].join("\n");
+  return courtText("assistant.help");
 }
 
 function parseFields(value) {
@@ -201,7 +184,7 @@ export function registerGroupAssistant(bot) {
 
     if (text.startsWith("#دستیار_")) {
       if (!isGroup(ctx)) {
-        return ctx.reply("دستورات دستیار باید داخل گروه اجرا شوند.");
+        return ctx.reply(courtText("assistant.group_only"));
       }
 
       if (
@@ -213,26 +196,26 @@ export function registerGroupAssistant(bot) {
         text.startsWith("#دستیار_فهرست")
       ) {
         if (!isAuthorized(ctx)) {
-          return ctx.reply("شما اجازه مدیریت بانک اطلاعاتی را ندارید.");
+          return ctx.reply(courtText("assistant.manage_denied"));
         }
       }
 
       if (text === "#دستیار_روشن") {
         setSetting(chatId, 1, userId);
-        return ctx.reply("دستیار اطلاعاتی در این گروه روشن شد.");
+        return ctx.reply(courtText("assistant.enabled"));
       }
 
       if (text === "#دستیار_خاموش") {
         setSetting(chatId, 0, userId);
-        return ctx.reply("دستیار اطلاعاتی در این گروه خاموش شد.");
+        return ctx.reply(courtText("assistant.disabled"));
       }
 
       if (text === "#دستیار_وضعیت") {
         const setting = getSetting(chatId);
         return ctx.reply(
           setting?.enabled
-            ? "وضعیت دستیار: روشن"
-            : "وضعیت دستیار: خاموش"
+            ? courtText("assistant.status_on")
+            : courtText("assistant.status_off")
         );
       }
 
@@ -241,7 +224,7 @@ export function registerGroupAssistant(bot) {
 
         if (fields.length !== 3 || !fields[0] || !fields[1]) {
           return ctx.reply(
-            "قالب صحیح:\n#دستیار_افزودن پرسش | پاسخ | کلیدواژه‌ها"
+            courtText("assistant.add_format")
           );
         }
 
@@ -251,7 +234,7 @@ export function registerGroupAssistant(bot) {
           VALUES (?, ?, ?, ?, ?, ?)
         `).run(fields[0], fields[1], fields[2], userId, now(), now());
 
-        return ctx.reply(`اطلاعات با شناسه ${result.lastInsertRowid} ثبت شد.`);
+        return ctx.reply(courtText("assistant.entry_added", { id: result.lastInsertRowid }));
       }
 
       if (text.startsWith("#دستیار_ویرایش")) {
@@ -259,7 +242,7 @@ export function registerGroupAssistant(bot) {
 
         if (fields.length !== 4 || !fields[0] || !fields[1] || !fields[2]) {
           return ctx.reply(
-            "قالب صحیح:\n#دستیار_ویرایش شناسه | پرسش | پاسخ | کلیدواژه‌ها"
+            courtText("assistant.edit_format")
           );
         }
 
@@ -276,7 +259,7 @@ export function registerGroupAssistant(bot) {
         `).run(fields[1], fields[2], fields[3], userId, now(), id);
 
         return ctx.reply(
-          result.changes ? "اطلاعات ویرایش شد." : "چنین شناسه‌ای پیدا نشد."
+          result.changes ? courtText("assistant.entry_updated") : courtText("assistant.entry_not_found")
         );
       }
 
@@ -299,7 +282,7 @@ export function registerGroupAssistant(bot) {
           result = db.prepare(
             "DELETE FROM montadoria_chat_knowledge WHERE id = ?"
           ).run(id);
-          message = "اطلاعات حذف شد.";
+          message = courtText("assistant.entry_deleted");
         } else {
           const active = text.startsWith("#دستیار_فعال") ? 1 : 0;
           result = db.prepare(`
@@ -307,11 +290,11 @@ export function registerGroupAssistant(bot) {
             SET active = ?, updated_by = ?, updated_at = ?
             WHERE id = ?
           `).run(active, userId, now(), id);
-          message = active ? "اطلاعات فعال شد." : "اطلاعات غیرفعال شد.";
+          message = active ? courtText("assistant.entry_activated") : courtText("assistant.entry_deactivated");
         }
 
         return ctx.reply(
-          result.changes ? message : "چنین شناسه‌ای پیدا نشد."
+          result.changes ? message : courtText("assistant.entry_not_found")
         );
       }
 
@@ -324,14 +307,14 @@ export function registerGroupAssistant(bot) {
         `).all();
 
         if (!entries.length) {
-          return ctx.reply("هنوز اطلاعاتی در بانک ثبت نشده است.");
+          return ctx.reply(courtText("assistant.list_empty"));
         }
 
         const output = entries.map(item =>
           `${item.id} | ${item.active ? "فعال" : "غیرفعال"} | ${item.question}`
         );
 
-        return ctx.reply("فهرست بانک اطلاعاتی:\n\n" + output.join("\n"));
+        return ctx.reply(courtText("assistant.list_heading") + "\n\n" + output.join("\n"));
       }
 
       return;
@@ -366,7 +349,7 @@ export function registerGroupAssistant(bot) {
     }
 
     return ctx.reply(
-      "برای این پرسش هنوز پاسخی در بانک اطلاعاتی مونتادوریا ثبت نشده است."
+      courtText("assistant.answer_missing")
     );
   });
 }

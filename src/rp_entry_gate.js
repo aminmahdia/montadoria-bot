@@ -18,6 +18,16 @@ export function registerRpEntryGate(bot) {
       return next();
     }
 
+    // Only registered bot managers may pass this gate for the short speaker command.
+    if (/^(?:بگووو(?:\s|$)|#ثبت_گروه_سخنگو$)/u.test(String(ctx.msg.text || ""))) {
+      const role = db.prepare(
+        "SELECT role FROM users WHERE telegram_id = ?"
+      ).get(String(user.id))?.role;
+      if (["owner", "moderator", "admin"].includes(String(role || "").toLowerCase())) {
+        return next();
+      }
+    }
+
     try {
       const group = db.prepare(`
         SELECT 1
