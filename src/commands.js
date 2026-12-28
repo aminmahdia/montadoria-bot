@@ -6060,7 +6060,10 @@ bot.hears(/^حذف\s+کسب[‌ ]وکار\s*\|\s*(.+)$/i, async (ctx) => {
 تغییر نقش:
  /setrole @username user
  /setrole @username moderator
- /setrole @username owner
+
+انتقال مالکیت:
+ /transferowner @username
+ /confirmtransfer
 
 تغییر شغل:
  /setjob @username JOB
@@ -6194,31 +6197,31 @@ bot.hears(/^حذف\s+کسب[‌ ]وکار\s*\|\s*(.+)$/i, async (ctx) => {
 #گزارش_امنیتی
 
 ثبت معافیت:
-#معافیت_امنیتی شناسه_کاربر دلیل
+#معافیت_امنیتی @username دلیل
 
 لغو معافیت:
-#لغو_معافیت_امنیتی شناسه_کاربر
+#لغو_معافیت_امنیتی @username
 
 تأیید نام:
-#تأیید_نام_امنیتی شناسه_کاربر
+#تأیید_نام_امنیتی @username
 
 لغو تأیید نام:
-#لغو_تأیید_نام_امنیتی شناسه_کاربر
+#لغو_تأیید_نام_امنیتی @username
 
 فهرست معافیت‌ها:
 #فهرست_معافیت_امنیتی
 
 محرومیت:
-#محرومیت_امنیتی شناسه_کاربر دلیل
+#محرومیت_امنیتی @username دلیل
 
 تأیید محرومیت:
-#تأیید_محرومیت_امنیتی شناسه_کاربر
+#تأیید_محرومیت_امنیتی @username
 
 رفع محرومیت:
-#رفع_محرومیت_امنیتی شناسه_کاربر
+#رفع_محرومیت_امنیتی @username
 
 وضعیت محرومیت:
-#وضعیت_محرومیت_امنیتی شناسه_کاربر
+#وضعیت_محرومیت_امنیتی @username
 
 فهرست محرومیت‌ها:
 #فهرست_محرومیت_امنیتی
@@ -6436,6 +6439,13 @@ owner
   async function renderGuide(ctx) {
     if (!ctx.from?.id || !ctx.chat?.id) return;
 
+    if (ctx.chat.type !== "private") {
+      await ctx.reply(
+        "🔒 برای حفظ حریم خصوصی، راهنمای مونتادوریا فقط در گفت‌وگوی خصوصی با ربات قابل استفاده است.\n\nبرای بازکردن راهنما، وارد پیام خصوصی ربات شو و /help را ارسال کن."
+      );
+      return;
+    }
+
     syncOwner(ctx.from.id);
 
     const user = getUser(ctx.from.id);
@@ -6522,6 +6532,13 @@ owner
     const sessionId = ctx.match[1];
     const targetPage = ctx.match[2];
     const callbackMessage = ctx.callbackQuery.message;
+
+    if (callbackMessage?.chat?.type !== "private") {
+      return ctx.answerCallbackQuery({
+        text: "راهنما فقط در گفت‌وگوی خصوصی با ربات قابل استفاده است.",
+        show_alert: true
+      });
+    }
 
     const session = db.prepare(`
       SELECT *
