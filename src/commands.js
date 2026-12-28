@@ -5505,158 +5505,1156 @@ bot.hears(/^حذف\s+کسب[‌ ]وکار\s*\|\s*(.+)$/i, async (ctx) => {
 // MONTADORIA GUIDE PANEL
   // =========================
 
-  const guidePages = {
-    home: `༺⟡ 𝐌𝐎𝐍𝐓𝐀𝐃𝐎𝐑𝐈𝐀 ⟡༻
+  // MONTADORIA_GUIDE_PANEL_V2
+  // راهنمای نقش‌محور با قفل اختصاصی نشست هر درخواست‌دهنده
 
-          دفترچه راهنمای قلمرو
+  const GUIDE_SESSION_TTL = 12 * 60 * 60;
 
-به مونتادوریا خوش آمدی؛
-جایی که هر انتخاب، بخشی از داستان توست.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS montadoria_guide_sessions (
+      session_id TEXT PRIMARY KEY,
+      requester_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL,
+      message_id INTEGER NOT NULL,
+      page TEXT NOT NULL DEFAULT 'home',
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
 
-از دکمه‌های زیر برای آشنایی با امکانات
-و قوانین این قلمرو استفاده کن.`,
+    CREATE INDEX IF NOT EXISTS idx_montadoria_guide_sessions_owner
+    ON montadoria_guide_sessions (requester_id, status, created_at);
+  `);
 
-    basics: `༺ راهنمای آغازین ༻
+  const guideNow = () => Math.floor(Date.now() / 1000);
 
-/start — شروع کار با ربات
-/help — بازکردن دفترچه راهنما
-/ping — بررسی پاسخ‌گویی ربات
-/id — نمایش شناسه تلگرام
+  db.prepare(`
+    DELETE FROM montadoria_guide_sessions
+    WHERE created_at < ?
+  `).run(guideNow() - GUIDE_SESSION_TTL * 2);
 
-می‌توانی این فرمان‌ها را در گفت‌وگوی
-خصوصی یا گروهی که ربات در آن فعال است
-استفاده کنی.`,
+  const GUIDE_PAGE_CONTENT = Object.freeze({
 
-    profile: `༺ هویت و پروفایل ༻
+    basics: `📘 راهنمای آغاز و دسترسی
+━━━━━━━━━━━━━━━━
 
-/profile، رول، پروفایل — نمایش پروفایل ثبت‌شده
+/start
+شروع کار با ربات و ثبت حساب.
 
-اطلاعاتی مانند نقش، شغل، سطح و وضعیت
-مالی بر اساس داده‌های ثبت‌شده نمایش
-داده می‌شوند.
+/help
+بازکردن دفترچه راهنمای مونتادوریا.
 
-داشتن پول یا خرید یک وسیله به‌تنهایی
-به معنی مهارت یا قدرت بیشتر نیست.`,
+راهنما
+بازکردن دفترچه با عبارت فارسی.
 
-    economy: `༺ خزانه و دارایی ༻
+/profile
+مشاهده پروفایل شخصی.
 
-دارایی‌های ثبت‌شده در سیستم مالی ربات
-نگهداری می‌شوند.
+/ping
+بررسی پاسخ‌گویی ربات.
 
-موجودی، بانک و انتقال پول باید مطابق
-روش‌های مالی فعال در ربات انجام شوند.
+/id
+نمایش شناسه کاربر و گروه.
 
-اطلاعات مالی را صرفاً با نوشتن یک پیام
-در نقش‌آفرینی تغییر‌یافته فرض نکن.`,
+نکته:
+برای استفاده از امکانات حساب، ابتدا ربات را با /start فعال کن.`,
 
-    rp: `༺ آداب نقش‌آفرینی ༻
+    profile: `🪪 هویت و پروفایل
+━━━━━━━━━━━━━━━━
 
-در گروه‌های نقش‌آفرینی، قالب پیام‌ها
-و تگ‌های مورد تأیید همان گروه را رعایت کن.
+/profile
+نمایش اطلاعات پروفایل، نقش، شغل، سطح و تجربه.
 
-دیالوگ و کنش شخصیت را روشن بنویس تا
-دیگران بتوانند واکنش مناسبی نشان دهند.
+#وضعیت_شخصیت
+مشاهده وضعیت شخصیت و شاخص‌های مربوط به آن.
 
-قواعد نقش‌آفرینی مخصوص گروه‌های ثبت‌شده
-هستند و نباید به گفت‌وگوی آزاد تعمیم داده
-شوند.`,
+#سلاح_فعال
+نمایش سلاح انتخاب‌شده.
 
-    staff: `༺ مدیریت و نظارت ༻
+#سلاح‌های_من
+مشاهده سلاح‌های متعلق به شخصیت.
 
-/​admin — بررسی وضعیت مدیریت
-/rpadd — ثبت گروه فعلی به‌عنوان گروه RP
-/rpremove — غیرفعال‌کردن ثبت گروه
-/rpgroups — مشاهده گروه‌های ثبت‌شده\n/rpunmute شناسه — رفع سکوت کاربر (فقط مالک)
+#تجهیزات_من
+مشاهده تجهیزاتی که در حال حاضر در اختیار شخصیت هستند.
 
-فرمان‌های مدیریتی فقط برای حساب‌های
-دارای دسترسی لازم قابل استفاده‌اند.
+اطلاعات پروفایل بر اساس داده‌های ثبت‌شده در ربات است.
+توصیف یک دارایی یا توانایی در متن نقش‌آفرینی، به‌تنهایی آن را در سیستم ثبت نمی‌کند.`,
 
-راهنمای ناظر و مالک یکسان است.`
-  };
+    rp: `🎭 راهنمای نقش‌آفرینی
+━━━━━━━━━━━━━━━━
 
-  function guideKeyboard(user, page) {
+قالب کنش:
+*شخصیت در را باز می‌کند.*
+
+قالب دیالوگ:
+-سلام، حال شما چطور است؟-
+
+در گروه‌های نقش‌آفرینی باید از قالب معتبر و تگ‌های مجاز استفاده شود.
+
+تگ‌های اصلی:
+#ورود
+#خروج
+#خوردن
+#خون
+#خوابیدن
+#خواب
+#پزشکی
+#خرید
+#فروش
+#انتقال
+#خرید_ملک
+#فروش_ملک
+#خرید_خودرو
+#فروش_خودرو
+#انتقال_مالکیت
+#شروع_کار
+#پایان_کار
+#ماموریت
+#تمرین
+#مبارزه
+#زخمی
+#بیهوش
+#مرگ
+#ازدواج
+#طلاق
+#فرزندخواندگی
+#استخدام
+#اخراج
+#ارتقا
+#تعطیلی
+#بازگشایی
+
+ثبت فعالیت روزمره:
+پیام‌های دارای تگ روزمره، پس از بررسی قالب و محتوا به صف ناظر ارسال می‌شوند.
+
+تگ‌های روزمره شامل پزشکی، خرید، فروش، انتقال، فعالیت شغلی، مأموریت و تغییرات دارایی هستند.
+
+برای بررسی، متن کنش یا دیالوگ باید حداقل ۲۰ نویسه محتوای معتبر داشته باشد.
+هر پیام فقط یک درخواست بررسی ایجاد می‌کند.
+
+تمام تگ‌های معتبر، مشمول پاداش روزمره نیستند.`,
+
+    economy: `🏦 خزانه، کیف پول و بانک
+━━━━━━━━━━━━━━━━
+
+موجودی
+مشاهده موجودی مالی.
+
+واریز 1000
+واریز مبلغ به بانک.
+
+برداشت 1000
+برداشت مبلغ از بانک.
+
+انتقال @username 500
+انتقال پول به کاربر دیگر.
+
+شماره کارت
+نمایش کارت بانکی.
+
+فرمان‌های معادل انگلیسی:
+ /balance
+ /deposit
+ /withdraw
+ /transfer
+
+مبلغ‌ها را با عدد معتبر وارد کن.
+انتقال به حسابی انجام می‌شود که در ربات ثبت شده باشد.
+
+توجه:
+موجودی کیف پول و موجودی بانک دو بخش جداگانه‌اند.`,
+
+    markets: `🛒 بازارها و فروشگاه‌ها
+━━━━━━━━━━━━━━━━
+
+بازارها
+مشاهده بازارهای فعال.
+
+فروشگاه
+مشاهده فروشگاه.
+
+کالاهای بازار اصلی | نام فروشگاه
+مشاهده کالاهای فروشگاه.
+
+خرید | بازار اصلی | نام فروشگاه | نام کالا | تعداد
+
+فروش | بازار اصلی | نام فروشگاه | نام کالا | تعداد
+
+برای بازار سیاه:
+کالاهای بازار سیاه | نام فروشگاه
+
+خرید | بازار سیاه | نام فروشگاه | نام کالا | تعداد
+
+فروش | بازار سیاه | نام فروشگاه | نام کالا | تعداد
+
+کیف
+وسایلم
+انبار
+
+برای مشاهده موجودی کالاهای شخصی.
+
+بعضی کالاهای بازار سیاه به مجوز نیاز دارند.
+قیمت، موجودی و فعال‌بودن فروشگاه از اطلاعات ثبت‌شده در سیستم تعیین می‌شود.`,
+
+    assets: `🏘️ خودرو، ملک و کسب‌وکار
+━━━━━━━━━━━━━━━━
+
+خودرو:
+خودروها
+خودروهای من
+خرید خودرو | نام خودرو
+فروش خودرو | نام خودرو
+انتقال خودرو | نام خودرو | @username
+
+ملک:
+املاک
+املاک من
+خرید ملک | نام ملک
+فروش ملک | نام ملک
+انتقال ملک | نام ملک | @username
+
+کسب‌وکار:
+کسب‌وکارها
+کسب‌وکارهای من
+خرید کسب‌وکار | نام کسب‌وکار
+فروش کسب‌وکار | نام کسب‌وکار
+انتقال کسب‌وکار | نام کسب‌وکار | @username
+دریافت درآمد کسب‌وکارها
+
+حقوق:
+حقوق من
+دریافت حقوق
+
+مالیات:
+مالیات من
+بدهی من
+پرداخت مالیات
+
+خرید، فروش و انتقال فقط در صورت معتبر بودن مالکیت و شرایط مالی انجام می‌شود.`,
+
+    training: `🏋️ تمرین و پیشرفت مهارت
+━━━━━━━━━━━━━━━━
+
+#تمرین‌ها
+مشاهده فهرست تمرین‌های فعال.
+
+#شروع_تمرین
+شروع جلسه تمرین.
+
+برای پایان:
+#پایان_تمرین | نام مهارت | گروهی/انفرادی
+
+نمونه:
+#پایان_تمرین | شمشیربازی | انفرادی
+
+شرایط:
+- برای شروع باید در گروه نقش‌آفرینی فعال باشی.
+- ابتدا باید وضعیت ورود به نقش‌آفرینی ثبت شده باشد.
+- در وضعیت خواب نمی‌توان تمرین را شروع کرد.
+- هر کاربر فقط یک جلسه تمرین فعال دارد.
+- بیش از ۳ دقیقه بی‌فعالیتی در همان گروه، جلسه را لغو می‌کند.
+- درخواست پایان تمرین برای بررسی ارسال می‌شود.
+- پس از تأیید مدیر، نتیجه در پروفایل مهارت ثبت می‌شود.
+
+تأیید یا رد درخواست تمرین در اختیار مدیر یا مالک است.`,
+
+    combat: `⚔️ راهنمای مبارزه
+━━━━━━━━━━━━━━━━
+
+دوئل:
+روی پیام حریف ریپلای کن و بنویس:
+#مبارزه
+
+پذیرش دعوت:
+#پذیرش شماره
+
+ثبت حرکت:
+#حرکت شماره متن حرکت
+
+نمونه:
+#حرکت 12 با شمشیر از سمت راست حمله می‌کنم.
+
+دفاع:
+#حرکت 12 سپرم را بالا می‌آورم و ضربه را مهار می‌کنم.
+
+جاخالی:
+#حرکت 12 به سمت چپ جاخالی می‌دهم.
+
+مبارزه گروهی:
+#ساخت_مبارزه_گروهی آزاد
+
+یا:
+#ساخت_مبارزه_گروهی تیمی
+
+پیوستن:
+#پیوستن_به_مبارزه شماره
+
+در مبارزه تیمی:
+#پیوستن_به_مبارزه شماره سرخ
+#پیوستن_به_مبارزه شماره آبی
+
+شروع توسط سازنده:
+#شروع_مبارزه شماره
+
+بازیابی انرژی:
+#استراحت شماره
+
+توجه:
+دستور حرکت باید متعلق به مبارزه فعال و نوبت مجاز بازیکن باشد.
+برای جزئیات بیشتر:
+#راهنمای_مبارزه`,
+
+    weapons: `🗡️ زرادخانه و مالکیت سلاح
+━━━━━━━━━━━━━━━━
+
+#سلاح‌ها
+نمایش فهرست سلاح‌ها و شناسه آن‌ها.
+
+#خرید_سلاح شناسه [تعداد]
+خرید سلاح از موجودی کیف پول.
+
+#سلاح‌های_من
+مشاهده سلاح‌های مالکیت‌شده و سلاح‌های امانت‌داده‌شده.
+
+#تجهیزات_من
+مشاهده سلاح‌هایی که اکنون در اختیار تو هستند.
+
+#انتخاب_سلاح شناسه_وسیله
+انتخاب سلاح برای استفاده.
+
+#سلاح_فعال
+نمایش سلاح فعال.
+
+امانت‌دادن:
+روی پیام گیرنده ریپلای کن و بنویس:
+#امانت_سلاح شناسه_وسیله
+
+پذیرش امانت:
+#پذیرش_امانت شماره_درخواست
+
+انتقال دائمی:
+روی پیام گیرنده ریپلای کن و بنویس:
+#انتقال_سلاح شناسه_وسیله
+
+پذیرش انتقال:
+#پذیرش_انتقال_سلاح شماره_درخواست
+
+بازگرداندن امانت:
+#بازگرداندن_سلاح شناسه_وسیله
+
+لغو درخواست:
+#لغو_درخواست_سلاح شماره_درخواست
+
+در امانت، مالک اصلی تغییر نمی‌کند.
+انتقال دائمی پس از تأیید گیرنده انجام می‌شود.`,
+
+    items: `🧪 کالاها و اثر آیتم‌ها
+━━━━━━━━━━━━━━━━
+
+#راهنمای_آیتم
+نمایش راهنمای آیتم‌ها.
+
+#استفاده نام کالا
+استفاده از کالای موجود در کیف.
+
+#وضعیت_شخصیت
+مشاهده وضعیت شخصیت.
+
+اثرهای قابل تعریف:
+سلامتی
+انرژی
+احیا
+تجربه
+پول
+
+محدوده اثر:
+هرجا
+جهانی
+مبارزه
+
+تعریف اثر توسط مدیر یا مالک:
+#تعریف_اثر نام_کالا نوع_اثر مقدار محدوده
+
+نمونه:
+#تعریف_اثر معجون سلامتی سلامتی ۴۰ هرجا
+
+فهرست اثرها:
+#فهرست_اثرها
+
+حذف اثر:
+#حذف_اثر نام_کالا
+
+اثر هر آیتم بر اساس نوع و محدوده ثبت‌شده در سیستم اجرا می‌شود.`,
+
+    assistant: `📚 دستیار اطلاعاتی مونتادوریا
+━━━━━━━━━━━━━━━━
+
+دستیار اطلاعاتی در گروه فعال می‌شود و بر اساس بانک پرسش و پاسخ ثبت‌شده پاسخ می‌دهد.
+
+#دستیار_روشن
+فعال‌سازی در گروه.
+
+#دستیار_خاموش
+غیرفعال‌سازی در گروه.
+
+#دستیار_وضعیت
+بررسی وضعیت دستیار.
+
+#دستیار_راهنما
+نمایش راهنمای دستورات.
+
+مدیریت بانک اطلاعاتی برای ناظر یا مالک:
+#دستیار_افزودن پرسش | پاسخ | کلیدواژه‌ها
+
+#دستیار_ویرایش شناسه | پرسش | پاسخ | کلیدواژه‌ها
+
+#دستیار_حذف شناسه
+
+#دستیار_غیرفعال شناسه
+
+#دستیار_فعال شناسه
+
+#دستیار_فهرست
+
+نمونه:
+#دستیار_افزودن پایتخت مونتادوریا کجاست؟ | پاسخ ثبت‌شده | پایتخت، شهر
+
+دستیار فقط از اطلاعات فعال بانک خود استفاده می‌کند.`,
+
+    moderator: `🛡️ پنل راهنمای ناظر
+━━━━━━━━━━━━━━━━
+
+این بخش مخصوص نقش ناظر و مالک است.
+
+امکانات ناظر:
+- بررسی درخواست‌های فعالیت روزمره.
+- تأیید یا رد درخواست‌های تمرین.
+- مدیریت بانک اطلاعاتی دستیار.
+- مشاهده وضعیت دسترسی مدیریتی.
+
+فرمان بررسی دسترسی:
+ /admin
+
+درخواست‌های بررسی از طریق دکمه‌های شیشه‌ای پیام گزارش در گروه ناظر مدیریت می‌شوند.
+
+دسترسی ناظر به فرمان‌های مالک محدود است.
+فرمان‌های مخصوص مالک در پنل مالک نمایش داده می‌شوند.`,
+
+    mod_reviews: `📋 بررسی فعالیت‌ها و درخواست‌ها
+━━━━━━━━━━━━━━━━
+
+فعالیت روزمره:
+پیام معتبر دارای تگ روزمره به گروه ناظر گزارش می‌شود.
+
+ناظر می‌تواند از دکمه‌های زیر گزارش استفاده کند:
+تأیید و ثبت XP
+رد درخواست
+
+پاداش فعالیت روزمره:
+۳ XP برای هر تأیید واجد شرایط.
+حداقل فاصله پاداش: ۳۰ دقیقه.
+سقف روزانه: ۱۵ XP.
+
+اگر فاصله زمانی یا سقف روزانه رعایت نشده باشد، درخواست می‌تواند تأیید شود اما XP جدیدی پرداخت نمی‌شود.
+
+تمرین:
+درخواست‌های پایان تمرین نیز در صف بررسی قرار می‌گیرند.
+مدیر یا مالک می‌تواند درخواست را تأیید یا رد کند.
+
+نکات بررسی:
+- متن اصلی فعالیت را بخوان.
+- تگ و قالب پیام را بررسی کن.
+- یک درخواست را بیش از یک بار تأیید نکن.
+- برای رد تمرین، دلیل معتبر ثبت کن.
+- تصمیم نهایی باید مطابق قوانین نقش‌آفرینی باشد.`,
+
+    mod_training: `🏋️ مدیریت تمرین‌ها
+━━━━━━━━━━━━━━━━
+
+مدیر یا مالک می‌تواند صف و مقصد گزارش تمرین را تنظیم کند.
+
+تنظیم گروه بررسی تمرین:
+ /trainingreviewgroup شناسه_گروه
+
+تنظیم کانال پیشرفت مهارت:
+ /trainingskillchannel شناسه_کانال
+
+تأیید و رد درخواست:
+از دکمه‌های شیشه‌ای پیام گزارش استفاده کن.
+
+لغو فرایند ثبت دلیل رد:
+ /canceltrainingreject
+
+مدیریت فهرست تمرین‌ها:
+افزودن تمرین | اطلاعات تمرین
+ویرایش تمرین | اطلاعات جدید
+حذف تمرین | شناسه
+فهرست تمرین‌ها
+
+حذف مهارت ثبت‌شده:
+حذف مهارت | شناسه_کاربر | نام_مهارت
+
+حذف تمام مهارت‌ها:
+حذف همه مهارت‌ها | شناسه_کاربر
+
+دسترسی این بخش برای مدیر و مالک است.`,
+
+    mod_assistant: `📚 مدیریت بانک اطلاعاتی دستیار
+━━━━━━━━━━━━━━━━
+
+مدیریت پرسش و پاسخ در گروه:
+
+#دستیار_افزودن پرسش | پاسخ | کلیدواژه‌ها
+
+#دستیار_ویرایش شناسه | پرسش | پاسخ | کلیدواژه‌ها
+
+#دستیار_حذف شناسه
+
+#دستیار_غیرفعال شناسه
+
+#دستیار_فعال شناسه
+
+#دستیار_فهرست
+
+نمونه:
+#دستیار_افزودن پایتخت کجاست؟ | پاسخ | پایتخت، شهر
+
+برای افزودن اطلاعات:
+- پرسش باید روشن و قابل تشخیص باشد.
+- پاسخ باید کامل و مرتبط باشد.
+- کلیدواژه‌ها باید با ویرگول جدا شوند.
+- برای ویرایش یا حذف از شناسه رکورد استفاده کن.
+
+این دستورات فقط برای مدیر یا مالک مجاز هستند.`,
+
+    owner: `👑 پنل راهنمای مالک
+━━━━━━━━━━━━━━━━
+
+این بخش فقط برای مالک ربات قابل مشاهده و استفاده است.
+
+امکانات:
+- مدیریت حساب کاربران و نقش‌ها.
+- مدیریت پول، بانک، XP و سطح.
+- کنترل ثبت گروه‌های نقش‌آفرینی.
+- مدیریت تنظیمات ناظر و گزارش‌ها.
+- تنظیم بازار، فروشگاه و دارایی‌ها.
+- مدیریت سامانه امنیتی.
+- انتقال مالکیت و عملیات سیستمی.
+
+فرمان اصلی:
+ /owner
+
+برای جزئیات هر دسته، از دکمه‌های زیر استفاده کن.
+
+نکته امنیتی:
+دکمه‌های این دفترچه فقط توسط درخواست‌دهنده همان نشست قابل استفاده‌اند؛ حتی مالک نمی‌تواند دفترچه بازشده توسط کاربر دیگری را کنترل کند.`,
+
+    owner_users: `👥 مدیریت کاربران و حساب‌ها
+━━━━━━━━━━━━━━━━
+
+فرمان‌های مدیریتی فقط برای مالک هستند.
+
+مشاهده کاربر:
+ /user @username
+
+تغییر نقش:
+ /setrole @username user
+ /setrole @username moderator
+ /setrole @username owner
+
+تغییر شغل:
+ /setjob @username JOB
+
+تنظیم پول:
+ /setmoney @username AMOUNT
+
+فعال‌سازی پول بی‌نهایت:
+ /setinfmoney @username
+
+غیرفعال‌سازی پول بی‌نهایت:
+ /removeinfmoney @username
+
+تنظیم بانک:
+ /setbank @username AMOUNT
+
+تنظیم XP:
+ /setxp @username AMOUNT
+
+تنظیم Level:
+ /setlevel @username LEVEL
+
+کسر XP:
+ /removexp @username AMOUNT
+
+کسر Level:
+ /removelevel @username AMOUNT
+
+هماهنگ‌سازی XP و Level:
+ /synclevel @username
+
+شناسه عددی نیز در موارد پشتیبانی‌شده قابل استفاده است.
+برای هدف‌گیری با یوزرنیم، از @username استفاده کن.`,
+
+    owner_economy: `🏦 مدیریت اقتصاد و دارایی‌ها
+━━━━━━━━━━━━━━━━
+
+مدیریت خودرو:
+ثبت خودرو | نام خودرو | قیمت | توضیحات
+خودروها
+
+مدیریت ملک:
+ثبت ملک | نام ملک | قیمت | توضیحات
+املاک
+
+مدیریت کسب‌وکار:
+ثبت کسب‌وکار | نام | قیمت | درآمد روزانه | توضیحات
+کسب‌وکارها
+
+مدیریت بازار:
+افزودن فروشگاه | بازار اصلی | نام | دسته‌بندی | توضیحات
+
+افزودن کالا | بازار اصلی | نام فروشگاه | نام کالا | قیمت خرید | قیمت فروش | توضیحات
+
+برای بازار سیاه نیز نام بازار را به «بازار سیاه» تغییر بده.
+
+مدیریت موجودی:
+تنظیم موجودی کالا | بازار اصلی | نام فروشگاه | نام کالا | تعداد
+
+گزارش موجودی:
+موجودی فروشگاه | بازار اصلی | نام فروشگاه
+
+مدیریت مالیات:
+تنظیم مالیات | ملک | نرخ
+تنظیم مالیات | کسب‌وکار | نرخ
+تنظیم مالیات | نگهداری | نرخ
+گزارش مالیات
+
+تعریف و مدیریت مجوزهای بازار سیاه نیز از بخش مدیریت مجوزها انجام می‌شود.
+
+ثبت فروشگاه، کالا و دارایی مدیریتی فقط با دسترسی مجاز انجام می‌شود.`,
+
+    owner_observer: `🛡️ مدیریت ناظر و گروه‌ها
+━━━━━━━━━━━━━━━━
+
+فرمان‌های این صفحه مخصوص مالک ربات هستند.
+
+ثبت گروه نقش‌آفرینی:
+ /rpadd
+
+خارج‌کردن گروه از نظارت:
+ /rpremove
+
+فهرست گروه‌های نقش‌آفرینی:
+ /rpgroups
+
+ثبت گروه چت آزاد:
+ /freechatadd
+
+حذف گروه چت آزاد:
+ /freechatremove
+
+فهرست گروه‌های چت آزاد:
+ /freechatgroups
+
+رفع سکوت کاربر:
+ /rpunmute @username
+
+پاک‌کردن اخطارها:
+ /rpclear @username
+
+مشاهده اخطارها:
+ /rpwarnings @username
+
+تنظیمات ناظر:
+ /rpsettings
+
+وضعیت ناظر:
+ /rpstatus
+
+مدیریت هویت نقش‌آفرینی:
+ /rpidentity
+ /rpidentityphoto
+ /rpidentityapprove
+
+مدیریت نژاد:
+ /rpraces
+ /rpraceset
+
+گروه‌ها باید از داخل همان گروه و با حساب مالک ثبت یا غیرفعال شوند.`,
+
+    owner_security: `🔐 سامانه امنیتی
+━━━━━━━━━━━━━━━━
+
+تمام فرمان‌های این بخش مخصوص مالک اصلی ربات هستند.
+
+بررسی امنیتی:
+#بررسی_امنیتی
+
+گزارش امنیتی:
+#گزارش_امنیتی
+
+ثبت معافیت:
+#معافیت_امنیتی شناسه_کاربر دلیل
+
+لغو معافیت:
+#لغو_معافیت_امنیتی شناسه_کاربر
+
+تأیید نام:
+#تأیید_نام_امنیتی شناسه_کاربر
+
+لغو تأیید نام:
+#لغو_تأیید_نام_امنیتی شناسه_کاربر
+
+فهرست معافیت‌ها:
+#فهرست_معافیت_امنیتی
+
+محرومیت:
+#محرومیت_امنیتی شناسه_کاربر دلیل
+
+تأیید محرومیت:
+#تأیید_محرومیت_امنیتی شناسه_کاربر
+
+رفع محرومیت:
+#رفع_محرومیت_امنیتی شناسه_کاربر
+
+وضعیت محرومیت:
+#وضعیت_محرومیت_امنیتی شناسه_کاربر
+
+فهرست محرومیت‌ها:
+#فهرست_محرومیت_امنیتی
+
+پاک‌سازی دارایی:
+#پیش‌نمایش_پاکسازی_امنیتی شناسه
+#تأیید_پاکسازی_امنیتی شناسه
+#لغو_پاکسازی_امنیتی شناسه
+#گزارش_پاکسازی_امنیتی شناسه
+
+آزمون:
+#آزمون_امنیتی
+#آزمون_کاربر_امنیتی شناسه
+
+وضعیت سامانه:
+#وضعیت_سامانه_امنیتی
+
+فعال‌سازی:
+#فعال‌سازی_امنیتی
+
+غیرفعال‌سازی:
+#غیرفعال‌سازی_امنیتی
+
+پیش از تأیید عملیات حساس، نتیجه پیش‌نمایش و گزارش را بررسی کن.`,
+
+    owner_control: `⚙️ مالکیت و عملیات سیستمی
+━━━━━━━━━━━━━━━━
+
+انتقال مالکیت:
+ /transferowner @username
+
+تأیید انتقال:
+ /confirmtransfer
+
+بررسی وضعیت مالک:
+ /ownercheck
+
+بازنشانی سیستم:
+ /reset
+
+تأیید بازنشانی:
+ /confirmreset
+
+نقش‌های موجود:
+user
+moderator
+owner
+
+توجه:
+انتقال مالکیت و بازنشانی، عملیات حساس هستند.
+پیش از تأیید، هدف و پیام تأیید را با دقت بررسی کن.
+
+این فرمان‌ها فقط در اختیار مالک ربات هستند.`
+  });
+
+  const GUIDE_MODERATOR_PAGES = new Set([
+    "moderator",
+    "mod_reviews",
+    "mod_training",
+    "mod_assistant"
+  ]);
+
+  const GUIDE_OWNER_PAGES = new Set([
+    "owner",
+    "owner_users",
+    "owner_economy",
+    "owner_observer",
+    "owner_security",
+    "owner_control"
+  ]);
+
+  const GUIDE_VALID_PAGES = new Set([
+    "home",
+    ...Object.keys(GUIDE_PAGE_CONTENT)
+  ]);
+
+  function guideFlags(user, telegramId) {
+    const owner =
+      (OWNER_ID > 0 && String(telegramId) === String(OWNER_ID)) ||
+      isOwner(user);
+
+    return {
+      owner: Boolean(owner),
+      moderator: Boolean(owner || user?.role === "moderator")
+    };
+  }
+
+  function guideCanAccess(page, user, telegramId) {
+    const flags = guideFlags(user, telegramId);
+
+    if (GUIDE_OWNER_PAGES.has(page)) return flags.owner;
+    if (GUIDE_MODERATOR_PAGES.has(page)) return flags.moderator;
+
+    return GUIDE_VALID_PAGES.has(page);
+  }
+
+  function guidePageText(page, user, telegramId) {
+    if (page !== "home") {
+      return GUIDE_PAGE_CONTENT[page] || GUIDE_PAGE_CONTENT.basics;
+    }
+
+    const flags = guideFlags(user, telegramId);
+    const roleLabel = flags.owner
+      ? "مالک"
+      : flags.moderator
+        ? "ناظر"
+        : "کاربر";
+
+    const roleText = flags.owner
+      ? "پنل مالک، پنل ناظر و تمام بخش‌های راهنمای کاربر برای شما فعال است."
+      : flags.moderator
+        ? "پنل ناظر و تمام بخش‌های راهنمای کاربر برای شما فعال است."
+        : "در این پنل فقط راهنمای امکانات عمومی کاربر نمایش داده می‌شود.";
+
+    return [
+      "༺⟡ 𝐌𝐎𝐍𝐓𝐀𝐃𝐎𝐑𝐈𝐀 ⟡༻",
+      "",
+      "دفترچه جامع راهنمای قلمرو",
+      "━━━━━━━━━━━━━━━━",
+      `سطح دسترسی: ${roleLabel}`,
+      "",
+      "از دکمه‌های زیر برای مشاهده راهنمای هر بخش استفاده کن.",
+      "",
+      roleText,
+      "",
+      "هر صفحه ساختار جداگانه و دکمه بازگشت دارد.",
+      "برای پایان کار، دکمه «بستن راهنما» را بزن."
+    ].join("\n");
+  }
+
+  function guideParentPage(page) {
+    if (page.startsWith("mod_")) return "moderator";
+    if (page.startsWith("owner_")) return "owner";
+    return "home";
+  }
+
+  function guideKeyboard(user, page, sessionId, telegramId) {
+    const flags = guideFlags(user, telegramId);
     const rows = [];
+
+    const button = (text, target) => ({
+      text,
+      callback_data: `guide:${sessionId}:${target}`
+    });
 
     if (page === "home") {
       rows.push(
         [
-          { text: "📜 راهنمای آغازین", callback_data: "guide:basics" },
-          { text: "🪪 هویت و پروفایل", callback_data: "guide:profile" }
+          button("📘 آغاز و دسترسی", "basics"),
+          button("🪪 هویت و پروفایل", "profile")
         ],
         [
-          { text: "🏦 خزانه و دارایی", callback_data: "guide:economy" },
-          { text: "🐺 نقش‌آفرینی", callback_data: "guide:rp" }
+          button("🎭 نقش‌آفرینی", "rp"),
+          button("🏦 خزانه و بانک", "economy")
+        ],
+        [
+          button("🛒 بازار و فروشگاه", "markets"),
+          button("🏘️ دارایی‌ها", "assets")
+        ],
+        [
+          button("🏋️ تمرین و مهارت", "training"),
+          button("⚔️ مبارزه", "combat")
+        ],
+        [
+          button("🗡️ سلاح و تجهیزات", "weapons"),
+          button("🧪 آیتم‌ها", "items")
+        ],
+        [
+          button("📚 دستیار اطلاعاتی", "assistant")
         ]
       );
 
-      if (isModeratorOrOwner(user)) {
-        rows.push([
-          { text: "🛡 مدیریت و نظارت", callback_data: "guide:staff" }
-        ]);
+      if (flags.moderator) {
+        rows.push([button("🛡️ پنل ناظر", "moderator")]);
       }
+
+      if (flags.owner) {
+        rows.push([button("👑 پنل مالک", "owner")]);
+      }
+
+    } else if (page === "moderator") {
+      rows.push(
+        [button("📋 بررسی فعالیت‌ها", "mod_reviews")],
+        [button("🏋️ مدیریت تمرین", "mod_training")],
+        [button("📚 مدیریت دستیار", "mod_assistant")]
+      );
+
+    } else if (page === "owner") {
+      rows.push(
+        [
+          button("👥 مدیریت کاربران", "owner_users"),
+          button("🏦 اقتصاد و دارایی", "owner_economy")
+        ],
+        [
+          button("🛡️ گروه‌ها و ناظر", "owner_observer"),
+          button("🔐 سامانه امنیتی", "owner_security")
+        ],
+        [button("⚙️ مالکیت و سیستم", "owner_control")],
+        [button("🛡️ بازگشت به پنل ناظر", "moderator")]
+      );
+
     } else {
       rows.push([
-        { text: "↩ بازگشت به دفترچه", callback_data: "guide:home" }
+        button("↩️ بازگشت", guideParentPage(page))
       ]);
     }
+
+    rows.push([
+      button("✖ بستن راهنما", "close")
+    ]);
 
     return { inline_keyboard: rows };
   }
 
-  async function renderGuide(ctx, page = "home", edit = false) {
+  async function renderGuide(ctx) {
+    if (!ctx.from?.id || !ctx.chat?.id) return;
+
+    syncOwner(ctx.from.id);
+
     const user = getUser(ctx.from.id);
+    const sessionId = randomBytes(8).toString("hex");
+    const timestamp = guideNow();
 
-    if (!guidePages[page]) page = "home";
+    const sent = await ctx.reply(
+      guidePageText("home", user, ctx.from.id)
+    );
 
-    if (page === "staff" && !isModeratorOrOwner(user)) {
-      if (edit) {
-        await ctx.answerCallbackQuery({
-          text: "⛔ دسترسی به این بخش را نداری.",
-          show_alert: true
-        });
-      } else {
-        await ctx.reply("⛔ دسترسی به این بخش را نداری.");
-      }
-      return;
+    const chatId = String(sent.chat?.id ?? ctx.chat.id);
+    const messageId = Number(sent.message_id);
+
+    if (!Number.isSafeInteger(messageId) || messageId < 1) {
+      throw new Error("GUIDE_SESSION_MESSAGE_ID_INVALID");
     }
 
-    if (edit) {
-      await ctx.editMessageText(guidePages[page], {
-        reply_markup: guideKeyboard(user, page)
-      });
-    } else {
-      await ctx.reply(guidePages[page], {
-        reply_markup: guideKeyboard(user, page)
-      });
+    db.prepare(`
+      INSERT INTO montadoria_guide_sessions
+        (
+          session_id,
+          requester_id,
+          chat_id,
+          message_id,
+          page,
+          status,
+          created_at,
+          updated_at
+        )
+      VALUES (?, ?, ?, ?, 'home', 'open', ?, ?)
+    `).run(
+      sessionId,
+      String(ctx.from.id),
+      chatId,
+      messageId,
+      timestamp,
+      timestamp
+    );
+
+    try {
+      await ctx.api.editMessageReplyMarkup(
+        sent.chat.id,
+        messageId,
+        {
+          reply_markup: guideKeyboard(
+            user,
+            "home",
+            sessionId,
+            ctx.from.id
+          )
+        }
+      );
+    } catch (error) {
+      db.prepare(`
+        UPDATE montadoria_guide_sessions
+        SET status = 'closed', updated_at = ?
+        WHERE session_id = ? AND status = 'open'
+      `).run(guideNow(), sessionId);
+
+      console.error(
+        "Guide keyboard setup failed:",
+        error?.message || error
+      );
+
+      throw error;
     }
   }
 
-  bot.command("help", async (ctx) => {
+  bot.command("help", async ctx => {
     await renderGuide(ctx);
   });
 
-  bot.hears(/^(راهنما|دفترچه قلمرو|راهنمای مونتادوریا)$/i, async (ctx) => {
-    await renderGuide(ctx);
-  });
-
-  bot.callbackQuery(
-    /^guide:(home|basics|profile|economy|rp|staff)$/,
-    async (ctx) => {
-      const page = ctx.match[1];
-      const user = getUser(ctx.from.id);
-
-      if (page === "staff" && !isModeratorOrOwner(user)) {
-        await ctx.answerCallbackQuery({
-          text: "⛔ دسترسی به این بخش را نداری.",
-          show_alert: true
-        });
-        return;
-      }
-
-      await ctx.answerCallbackQuery();
-      await renderGuide(ctx, page, true);
+  bot.hears(
+    /^(راهنما|دفترچه قلمرو|راهنمای مونتادوریا)$/i,
+    async ctx => {
+      await renderGuide(ctx);
     }
   );
+
+  const GUIDE_CALLBACK_PATTERN =
+    /^guide:([a-f0-9]{16}):(home|basics|profile|rp|economy|markets|assets|training|combat|weapons|items|assistant|moderator|mod_reviews|mod_training|mod_assistant|owner|owner_users|owner_economy|owner_observer|owner_security|owner_control|close)$/;
+
+  bot.callbackQuery(GUIDE_CALLBACK_PATTERN, async ctx => {
+    const sessionId = ctx.match[1];
+    const targetPage = ctx.match[2];
+    const callbackMessage = ctx.callbackQuery.message;
+
+    const session = db.prepare(`
+      SELECT *
+      FROM montadoria_guide_sessions
+      WHERE session_id = ?
+    `).get(sessionId);
+
+    if (!session || session.status !== "open") {
+      return ctx.answerCallbackQuery({
+        text: "این راهنما بسته شده یا دیگر معتبر نیست.",
+        show_alert: true
+      });
+    }
+
+    if (
+      !callbackMessage ||
+      String(callbackMessage.chat?.id ?? "") !== String(session.chat_id) ||
+      Number(callbackMessage.message_id) !== Number(session.message_id)
+    ) {
+      return ctx.answerCallbackQuery({
+        text: "این دکمه متعلق به پنل دیگری است.",
+        show_alert: true
+      });
+    }
+
+    if (String(session.requester_id) !== String(ctx.from.id)) {
+      return ctx.answerCallbackQuery({
+        text: "این پنل فقط برای همان کاربری است که آن را باز کرده است؛ حتی مالک ربات نیز نمی‌تواند پنل شخص دیگری را کنترل کند.",
+        show_alert: true
+      });
+    }
+
+    if (guideNow() - Number(session.created_at) > GUIDE_SESSION_TTL) {
+      db.prepare(`
+        UPDATE montadoria_guide_sessions
+        SET status = 'expired', updated_at = ?
+        WHERE session_id = ? AND status = 'open'
+      `).run(guideNow(), sessionId);
+
+      return ctx.answerCallbackQuery({
+        text: "زمان اعتبار این راهنما تمام شده است. دوباره /help را اجرا کن.",
+        show_alert: true
+      });
+    }
+
+    const user = getUser(ctx.from.id);
+
+    if (
+      targetPage !== "close" &&
+      !guideCanAccess(targetPage, user, ctx.from.id)
+    ) {
+      return ctx.answerCallbackQuery({
+        text: "برای مشاهده این بخش دسترسی لازم را نداری.",
+        show_alert: true
+      });
+    }
+
+    if (targetPage === "close") {
+      const closed = db.prepare(`
+        UPDATE montadoria_guide_sessions
+        SET status = 'closed', updated_at = ?
+        WHERE session_id = ?
+          AND requester_id = ?
+          AND status = 'open'
+      `).run(
+        guideNow(),
+        sessionId,
+        String(ctx.from.id)
+      );
+
+      if (closed.changes !== 1) {
+        return ctx.answerCallbackQuery({
+          text: "این راهنما قبلاً بسته شده است.",
+          show_alert: true
+        });
+      }
+
+      await ctx.answerCallbackQuery({
+        text: "راهنما بسته شد."
+      });
+
+      return ctx.editMessageText(
+        [
+          "༺⟡ 𝐌𝐎𝐍𝐓𝐀𝐃𝐎𝐑𝐈𝐀 ⟡༻",
+          "",
+          "دفترچه راهنما بسته شد.",
+          "",
+          "برای بازکردن مجدد، دستور /help را ارسال کن."
+        ].join("\n"),
+        {
+          reply_markup: {
+            inline_keyboard: []
+          }
+        }
+      );
+    }
+
+    const updated = db.prepare(`
+      UPDATE montadoria_guide_sessions
+      SET page = ?, updated_at = ?
+      WHERE session_id = ?
+        AND requester_id = ?
+        AND status = 'open'
+    `).run(
+      targetPage,
+      guideNow(),
+      sessionId,
+      String(ctx.from.id)
+    );
+
+    if (updated.changes !== 1) {
+      return ctx.answerCallbackQuery({
+        text: "نشست راهنما معتبر نیست. دوباره /help را اجرا کن.",
+        show_alert: true
+      });
+    }
+
+    await ctx.answerCallbackQuery();
+
+    return ctx.editMessageText(
+      guidePageText(targetPage, user, ctx.from.id),
+      {
+        reply_markup: guideKeyboard(
+          user,
+          targetPage,
+          sessionId,
+          ctx.from.id
+        )
+      }
+    );
+  });
+
+  // END MONTADORIA_GUIDE_PANEL_V2
 
   bot.command("ping", async (ctx) => {
     await ctx.reply("🏓 pong")
