@@ -7260,7 +7260,7 @@ bot.command("testxp", async (ctx) => {
         return ctx.reply("⛔ فقط مالک ربات اجازه استفاده دارد.")
       }
 
-      const parts = ctx.message.text.trim().split(/\\s+/)
+      const parts = ctx.message.text.trim().split(/\s+/)
       const id = Number(parts[1])
       const amount = Number(parts[2])
 

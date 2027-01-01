@@ -1,7 +1,7 @@
 import Database from "better-sqlite3"
 import { randomBytes } from "node:crypto"
 
-const db = new Database("/data/montadoria.db")
+const db = new Database(process.env.MONTADORIA_DB_PATH || "/data/montadoria.db")
 
 db.pragma("journal_mode = WAL")
 

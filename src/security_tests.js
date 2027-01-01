@@ -500,7 +500,7 @@ async function groupBanPersistenceTests() {
   }
 }
 
-function requiredSecurityTables() {
+function requiredSecurityTables(database = db) {
   const names = [
     "montadoria_security_exemptions",
     "montadoria_security_scan_results",
@@ -512,7 +512,7 @@ function requiredSecurityTables() {
   ];
   const missing = [];
   for (const name of names) {
-    const exists = db.prepare(
+    const exists = database.prepare(
       "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?"
     ).get(name);
     if (!exists) missing.push(name);
@@ -520,9 +520,9 @@ function requiredSecurityTables() {
   return missing;
 }
 
-async function runTests() {
-  const errors = inspectSecurityAssetSchema();
-  const missing = requiredSecurityTables();
+async function runTests({ checkDatabaseSchema = true, persist = true } = {}) {
+  const errors = checkDatabaseSchema ? inspectSecurityAssetSchema(db) : [];
+  const missing = checkDatabaseSchema ? requiredSecurityTables(db) : [];
   const weapon = weaponTests();
   const rollback = rollbackTest();
   const registryTax = registryTaxTests();
@@ -568,13 +568,22 @@ async function runTests() {
     full_asset_wipe_test: fullWipe
   };
 
-  db.prepare(`
-    UPDATE montadoria_security_control
-    SET last_test_at=?, last_test_passed=?, test_report=?
-    WHERE id=1
-  `).run(report.checked_at, report.passed ? 1 : 0, JSON.stringify(report));
+  if (persist) {
+    db.prepare(`
+      UPDATE montadoria_security_control
+      SET last_test_at=?, last_test_passed=?, test_report=?
+      WHERE id=1
+    `).run(report.checked_at, report.passed ? 1 : 0, JSON.stringify(report));
+  }
 
   return report;
+}
+
+export async function runSecurityTests() {
+  return runTests({
+    checkDatabaseSchema: false,
+    persist: false
+  });
 }
 
 function digits(value) {

@@ -1,11 +1,12 @@
+import { sendCombatReport, flushCombatReports } from "./combat_reports.js";
 import db from "./database.js";
+import { incomingDamageMultiplier } from "./race_rules.js";
 import { randomInt } from "node:crypto";
 import {
   awardCombatVictoryXP,
   xpAwardText,
   deductCombatTimeoutXP
 } from "./xp.js";
-
 const TURN_SECONDS = 180;
 const INVITE_SECONDS = 15 * 60;
 const MAX_ACTIVE_DUELS = 100;
@@ -329,6 +330,7 @@ function strike(attackerId, defenderId, weapon, attack, defense) {
   }
 
   damage = Math.max(2, Math.min(35, damage));
+  damage = Math.max(1, Math.floor(damage * incomingDamageMultiplier(defenderId)));
 
   return {
     damage,
@@ -565,6 +567,25 @@ const acceptDuel = db.transaction((id, uid, chatId) => {
 
   if (!duel) return null;
 
+  const ensureStats = db.prepare(
+    "INSERT OR IGNORE INTO montadoria_character_stats(telegram_id) VALUES(?)"
+  );
+  ensureStats.run(String(duel.challenger_id));
+  ensureStats.run(String(duel.opponent_id));
+
+  const healthRows = db.prepare(
+    "SELECT telegram_id,hp FROM montadoria_character_stats WHERE telegram_id IN (?,?)"
+  ).all(String(duel.challenger_id), String(duel.opponent_id));
+
+  if (healthRows.length !== 2 || healthRows.some(row => Number(row.hp) <= 0)) {
+    db.prepare(`
+      UPDATE combat_duels
+      SET status='cancelled',winner_id=NULL,turn_deadline_at=NULL,last_action_at=?
+      WHERE id=? AND status='pending'
+    `).run(Math.floor(Date.now() / 1000), id);
+    return {error:"dead"};
+  }
+
   const now = Math.floor(Date.now() / 1000);
   const updated = db.prepare(`
     UPDATE combat_duels
@@ -783,6 +804,20 @@ async function recordCombatWinner(api, id, winner, loser) {
 
 🏆 پیروز میدان: ${playerName(winner)}
 ${rewardText}`
+  );
+
+  const duel = db.prepare(
+    "SELECT chat_id FROM combat_duels WHERE id=?"
+  ).get(id);
+
+  await sendCombatReport(
+    api,
+    `combat:${id}:winner`,
+    `🏆 گزارش پیروزی مبارزه مونتادوریا
+شماره مبارزه: ${id}
+برنده: ${playerName(winner)}
+بازنده: ${playerName(loser)}
+گروه محل مبارزه: ${duel?.chat_id || "نامشخص"}`
   );
 
   await updateCombatPanel(api, id);
@@ -1141,6 +1176,8 @@ async function processDueDuels(api) {
 
     try {
       if (result.type === "cancelled") {
+        await sendCombatReport(api,`combat:${duelId}:timeout-cancel`,
+          `⛓️ لغو مبارزه مونتادوریا\nشماره مبارزه: ${duelId}\nعلت: پایان مهلت هر دو بازیکن\nبازیکن اول: ${playerName(result.playerA)} — ${result.lostA} XP کسر شد\nبازیکن دوم: ${playerName(result.playerB)} — ${result.lostB} XP کسر شد\nگروه محل مبارزه: ${result.chatId || "نامشخص"}`);
         try {
           await api.sendMessage(
             result.chatId,
@@ -1172,6 +1209,19 @@ async function processDueDuels(api) {
         await recordCombatWinner(api, duelId, result.winner, loser);
         continue;
       } else if (result.type === "resolved" && result.done) {
+        const duel = db.prepare(
+          "SELECT chat_id FROM combat_duels WHERE id=?"
+        ).get(duelId);
+
+        await sendCombatReport(
+          api,
+          `combat:${duelId}:draw`,
+          `🤝 گزارش نتیجه مساوی مبارزه مونتادوریا
+شماره مبارزه: ${duelId}
+شرکت‌کنندگان: ${playerName(result.challenger)} و ${playerName(result.opponent)}
+گروه محل مبارزه: ${duel?.chat_id || "نامشخص"}`
+        );
+
         saveDuelNotice(
           duelId,
           `${formatResult(result)}
@@ -1348,7 +1398,7 @@ export function registerCombat(bot) {
     );
   });
 
-  bot.hears(/^#سلاح‌ها(?:\\s+([0-9]+))?$/u, async ctx => {
+  bot.hears(/^#سلاح‌ها(?:\s+([0-9]+))?$/u, async ctx => {
     const requested = Math.max(1, Number(ctx.match[1] || 1));
     await showArsenal(ctx, requested - 1, false);
   });
@@ -1492,6 +1542,10 @@ export function registerCombat(bot) {
 
     const duel = acceptDuel(id, String(ctx.from.id), String(ctx.chat.id));
 
+    if (duel?.error === "dead") {
+      return ctx.reply("سلامت یکی از بازیکنان صفر است؛ دعوت لغو شد و هیچ مبارزه‌ای آغاز نشد.");
+    }
+
     if (!duel) {
       return ctx.reply("❌ دعوت پیدا نشد، منقضی شده یا برای تو نیست.");
     }
@@ -1567,6 +1621,19 @@ export function registerCombat(bot) {
     }
 
     if (result.done && !result.winner) {
+      const duel = db.prepare(
+        "SELECT chat_id FROM combat_duels WHERE id=?"
+      ).get(id);
+
+      await sendCombatReport(
+        bot.api,
+        `combat:${id}:draw`,
+        `🤝 گزارش نتیجه مساوی مبارزه مونتادوریا
+شماره مبارزه: ${id}
+شرکت‌کنندگان: ${playerName(result.challenger)} و ${playerName(result.opponent)}
+گروه محل مبارزه: ${duel?.chat_id || "نامشخص"}`
+      );
+
       saveDuelNotice(
         id,
         `${formatResult(result)}
@@ -1680,6 +1747,12 @@ export function registerCombat(bot) {
           });
         }
 
+        if(action==="accept"){
+          const duel=db.prepare("SELECT challenger_id,opponent_id,chat_id FROM combat_duels WHERE id=?").get(id);
+          await sendCombatReport(bot.api,`combat:${id}:mutual-end`,
+           `🤝 پایان توافقی مبارزه مونتادوریا\nشماره مبارزه: ${id}\nشرکت‌کنندگان: ${playerName(duel?.challenger_id)} و ${playerName(duel?.opponent_id)}\nگروه محل مبارزه: ${duel?.chat_id || chatId}`);
+        }
+
         await updateCombatPanel(bot.api, id);
 
         const answer = action === "accept"
@@ -1694,6 +1767,9 @@ export function registerCombat(bot) {
   }
 
   const timer = setInterval(() => {
+    flushCombatReports(bot.api,20).catch(error => {
+      console.error("Central combat report retry error:", error);
+    });
     processDueDuels(bot.api).catch(error => {
       console.error("Combat timer error:", error);
     });

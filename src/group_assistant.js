@@ -173,7 +173,7 @@ function parseFields(value) {
 }
 
 export function registerGroupAssistant(bot) {
-  bot.on("message:text", async ctx => {
+  bot.on("message:text", async (ctx, next) => {
     const text = ctx.msg.text.trim();
     const chatId = String(ctx.chat.id);
     const userId = String(ctx.from?.id || "");
@@ -317,13 +317,13 @@ export function registerGroupAssistant(bot) {
         return ctx.reply(courtText("assistant.list_heading") + "\n\n" + output.join("\n"));
       }
 
-      return;
+      return next();
     }
 
-    if (!isGroup(ctx)) return;
+    if (!isGroup(ctx)) return next();
 
     const setting = getSetting(chatId);
-    if (!setting?.enabled) return;
+    if (!setting?.enabled) return next();
 
     const botId = String(bot.botInfo?.id || "");
     const repliedToBot =
@@ -336,7 +336,7 @@ export function registerGroupAssistant(bot) {
 
     const mentioned = mentionPattern ? mentionPattern.test(text) : false;
 
-    if (!repliedToBot && !mentioned) return;
+    if (!repliedToBot && !mentioned) return next();
 
     const question = username
       ? text.replace(mentionPattern, "").trim()
